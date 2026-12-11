@@ -1,192 +1,131 @@
-# CheryStage
+# MMD Studio
 
-一站式 MMD 工作流 Blender 插件。
+MMD 物理与工作流一体化 Blender 扩展：**实时物理预览** + **离线物理烘焙** + **缓动/渲染导出**，全部合并在一个扩展里，同一侧栏、同一套原生库解析。
 
-> [!WARNING]
-> 插件目前处于前期开发阶段，可能存在较多 BUG 和不便于操作的地方，包括但不限于：
->
-> - 无法读取到模型数据或动作文件路径
-> - 缓动异常
-> - 无法运行
-> - 物理效果与 MMD / MMM 原版存在差异
-> - 部分模型的骨骼无法正确匹配，导致物理不生效或姿势错误
-> - 烘焙会静音原动作中物理骨骼的通道（删除物理层即可恢复）
-> - 长动画烘焙时内存占用较高
-> - 场景物理（多模型、场景碰撞体）目前处于测试阶段
->
-> 使用前请备份 .blend 文件。遇到问题欢迎在 [Issues](../../issues) 反馈。
+要求：**Blender 5.0 及以上**（5.3.x 稳定版、5.4 Alpha 均可）。
 
-## 功能
+---
 
-- **关键帧缓动库**：36 种缓动预设，可在曲线编辑器、动画摄影表、3D 视图中使用，`Alt + E` 呼出
-- **MMD 物理烘焙**：用外置的 MMD 式 Bullet 物理（[saba](https://github.com/benikabocha/saba) + [Bullet](https://github.com/bulletphysics/bullet3)）烘焙物理骨骼，可按 Blender 中的动作烘焙（边读取边计算），结果放在独立的 NLA 物理层，可在调整层上用少量关键帧修正；支持力场、多模型与场景碰撞体（测试阶段）
-- **渲染导出**：输出类型、分辨率、帧率（含时间拉伸）、透明背景、输出位置
-- **自动更新**：通过 Blender 扩展存储库安装，有新版本时自动提示
+## 1. 这个包从哪来
 
-## 要求
+合并自两个上游项目，保留原始 git 血缘，方便日后 cherry-pick 上游更新：
 
-- Blender 5.0+
-- Windows x64
-- [MMD Tools](https://mmd-blender.fandom.com/wiki/MMD_Tools)（用于导入模型和动作）
+| 子包 | 来源 | 版本 / 提交 | 许可证 |
+|---|---|---|---|
+| `realtime/` | [chris0214/MikuMikuPhysics](https://github.com/chris0214/MikuMikuPhysics) | 2.2.1，`ad1c1b7` | GPL-3.0-or-later |
+| `workflow/` | [CherySui/CheryStage](https://github.com/CherySui/CheryStage) | 2.0.0，`da7c0e8` | GPL-2.0-or-later |
 
-## 安装
+整体作品按 **GPL-3.0-or-later** 分发（GPL-2.0-or-later 允许升级到 GPL-3.0）。
+许可证全文与出处见 `licenses/`。
 
-### 从扩展存储库安装（推荐，可自动更新）
+---
+## 2. 安装
 
-存储库地址：
+1. 把整个 `mmd_studio` 目录压缩成 zip（或使用 `dist/mmd_studio-<version>.zip`）。
+2. Blender → `Edit ▸ Preferences ▸ Get Extensions ▸ ⌄ ▸ Install from Disk`，选择 zip。
+3. 启用后在 3D 视图侧栏出现 **MMD Studio** 标签页。
 
-```
-https://cherysui.github.io/CheryStage/index.json
-```
+前置依赖：`mmd_tools`（导入 PMX/VMD、提供刚体与关节数据）。两个子系统的物理都以 mmd_tools 的刚体/关节为准，不使用 Blender 自带刚体系统。
 
-1. 偏好设置 → 系统 中开启 **允许联机访问**
-2. 编辑 → 偏好设置 → 获取扩展 → 右上角 **存储库** 下拉菜单 → **+** → **添加远程存储库**
-3. URL 填上面的地址，勾选 **启动时检查更新**
-4. 在获取扩展中搜索 **CheryStage**，点击安装
+---
+## 3. 侧栏结构（一个标签页，四段）
 
-之后有新版本时，Blender 会在获取扩展页面提示更新，点击即可升级。
+| 顺序 | 面板 | 作用 |
+|---|---|---|
+| 0 | **MMD Studio 概览** | 原生组件状态、后端运行状态、场景模型盘点、推荐流程 |
+| 10 | **PMX Physics** | 实时物理：Start/Stop、步进、多模型作用域、Shadow Collision、调参、烘焙到关键帧 |
+| 20 | **MMD 物理烘焙** | 离线烘焙：NLA 物理层/调整层、力场、源=场景或 VMD、写关键帧或 Action |
+| 30 | **渲染导出** | 输出类型、分辨率/帧率（支持时间拉伸）、透明背景保辉光、输出位置 |
+| 40 | 缓动面板 | 36 种缓动预设，Graph Editor / Dope Sheet 内 `Alt+E` |
 
-### 从文件安装
+推荐流程：导入 PMX/VMD → 实时面板预览调参 → 定稿后烘焙进关键帧 → 渲染导出或导 FBX 进引擎。
 
-从 [Releases](../../releases) 下载 `CheryStage_vX.Y.Z.zip`，在 Blender 中：编辑 → 偏好设置 → 获取扩展 → 右上角下拉菜单 → 从磁盘安装。这种方式不会自动更新。
+---
+## 4. 原生组件
 
-如果之前是从文件安装的，改用扩展存储库前先在 偏好设置 → 插件 中卸载旧版本。
-
-## 使用
-
-插件面板位于 3D 视图侧栏（`N`）的 **CheryStage** 标签页。
-
-### MMD 物理烘焙
-
-面板顶部有两个页签：
-
-| 页签 | 说明 |
-|---|---|
-| 单人 | 烘焙选中的模型 |
-| 场景 | 一次烘焙场景中的多个模型，并与场景碰撞体互动（测试阶段） |
-
-日常只需要选模型、选质量、烘焙；预热、线程数等在底部折叠的 **高级** 里。
-
-#### 单人
-
-1. 用 MMD Tools 导入模型和动作（VMD 或在 Blender 中 K 帧）
-2. 选中模型，打开 **MMD 物理烘焙** 面板的 **单人** 页签
-3. 选择动作来源和质量，点击 **烘焙物理**
-
-| 动作来源 | 说明 |
-|---|---|
-| Blender 动作（默认） | 逐帧读取 Blender 中的实际姿势，包含手 K 修改、IK、约束 |
-| VMD 文件 | 读取原始 VMD，速度更快，但不包含 Blender 中的修改；需要 PMX 和 VMD 文件（会自动检测，可手动选择） |
-
-按 Blender 动作烘焙时，骨骼、刚体、关节直接读取场景中的 MMD Tools 模型，不需要 PMX 文件，在 Blender 中对刚体和关节的修改也会生效。场景中没有刚体的模型（导入时未勾选物理）才会改用 PMX 文件。已 Build 物理的模型会自动 Clean。
-
-#### 质量
-
-| 质量 | 说明 |
-|---|---|
-| 经典 | 纯 MMD 式物理，与 1.9.0 及更早版本的默认一致；摆动最大，动作很快时容易穿模、甩飞 |
-| 标准（默认） | 适合大多数动作 |
-| 高烈度 | 动作很快、很剧烈时使用；穿模和甩飞更少，烘焙时间更长（实测约 2.5 倍） |
-| 自定义 | 自己调整下面四项 |
-
-| 自定义参数 | 说明 |
-|---|---|
-| 物理步频 | 物理每秒步数，越高越稳越慢 |
-| 跟随身体 | 头发、裙子等物理链每个子步直接跟随所挂身体部位移动的比例；越大越不容易被甩飞，但摆动越少，0 = 不跟随 |
-| 求解迭代 | 关节求解迭代次数，越高关节越不容易被拉过角度限制，烘焙越慢 |
-| 高速动作平滑 | 跟随骨骼的刚体在子步之间平滑移动，而不是每帧一步跳到位，减少快速动作时的穿模 |
-
-子步数按物理步频和帧率自动决定。
-
-#### 场景（测试阶段）
-
-所有模型和碰撞体放在同一个物理世界中计算，各模型按在场景中的位置模拟，结果分别写入各自的物理层。动作来源固定为 Blender 动作。
-
-- **模型**：列出场景中所有 MMD 模型，可逐个勾选是否参与烘焙
-- **碰撞体**：在 Blender 的刚体面板中设为 **被动** 的网格物体（MMD Tools 生成的刚体除外）。碰撞形状按刚体面板设置（盒、球、胶囊、圆柱、圆锥、凸包、网格），支持动画
-- **模型之间碰撞**：默认关闭；开启后不同模型的刚体会相互碰撞
-- **默认地面**：是否保留 MMD 的地面
-
-碰撞体只会推开模型的刚体，不会被模型推动。
-
-#### 力场
-
-场景中的力场会作用于物理刚体，单人和场景页签都适用。
-
-- 支持的类型：风、力、涡流、湍流；形状支持点和平面，衰减支持球形、管状、锥形，包括最小 / 最大距离
-- 强度、位置、方向可以做动画；刚体世界的效果器权重（全部、各类型、效果器集合）同样生效
-- 场景中有力场时，面板会显示开关和 **强度**（所有力场的倍率）
-- 动作来源为 VMD 文件时，力场固定为当前帧的状态
-
-#### 写入方式与帧步长
-
-烘焙按钮上方可选择结果写到哪里，以及关键帧的密度：
-
-| 选项 | 说明 |
-|---|---|
-| 写入：物理层（默认） | 写入独立的 NLA 物理层，原动作不变，可开关、删除、加调整层 |
-| 写入：动作 | 直接写成原动作里的关键帧：替换烘焙范围内物理骨骼的关键帧，范围外的关键帧及其手柄保留；已有的物理层会被删除 |
-| 帧步长 | 每隔几帧打一个关键帧，1 = 每帧，最后一帧总会打。步长越大越方便手调，但快速摆动的细节会被抹平 |
-
-#### 动画层
-
-写入方式为物理层时，烘焙结果放在名为 `CheryStage 物理层` 的 NLA 轨道上，原动作不会被修改。
-
-- 物理层可在面板中开关；关闭后回到原动作的效果
-- 原动作中已有的物理骨骼通道会被静音，不会删除
-- 重新烘焙会替换物理层
-- 删除物理层会移除轨道和物理动作，并恢复被静音的通道
-
-#### 调整层
-
-物理层每帧都有关键帧，不便手动修改。调整层放在物理层上方，用少量关键帧修正物理效果：
-
-1. 烘焙后在面板中点击 **新建调整层**，会进入调整层编辑
-2. 在姿态模式下摆动物理骨骼并 K 帧；时间线上只显示调整层的关键帧
-3. 点击 **完成编辑** 回到原来的动作
-
-调整层记录的是相对物理结果的偏移（NLA 合并模式），重新烘焙物理后修正依然有效。调整层可单独开关和删除，删除物理层不会删除调整层。
-
-#### 高级
-
-| 参数 | 说明 |
-|---|---|
-| 预热过渡帧 / 静置帧 | 开始前让物理稳定的帧数 |
-| 物理线程数 | 0 = 自动（最多 8），1 = 单线程 |
-| 自动对齐帧 / 帧偏移 | 仅 VMD：VMD 帧与 Blender 帧的对应 |
-
-限制：单人模式只模拟模型自身的刚体，与场景物体的碰撞需使用场景页签；修改动作后需重新烘焙；按 Blender 动作烘焙时，读取动作约 7 ms / 帧。
-
-## 构建
-
-需要 Git、CMake、Ninja、MinGW-w64 g++、Python 3。
-
-```bash
-git clone https://github.com/CherySui/CheryStage.git
-cd CheryStage
-python tools/build.py
-python tools/pack.py
-```
-
-`build.py` 会拉取子模块、应用 `native/mmdbake/patches/` 中的补丁并编译 `mmdbake.exe`；`pack.py` 生成 `dist/CheryStage_vX.Y.Z.zip`。
-
-发布到扩展仓库（GitHub Pages，`gh-pages` 分支）：
-
-```bash
-python tools/repo.py --blender C:/path/to/blender.exe          # 生成 dist/repo/
-python tools/repo.py --blender C:/path/to/blender.exe --push   # 生成并推送到 gh-pages
-```
-
-## 目录
+两个子系统各自需要一个原生二进制，统一放在按平台划分的目录：
 
 ```
-chery_stage/          Blender 插件
-native/mmdbake/       物理烘焙程序（C++）
-  patches/            对 saba / Bullet 的补丁
-  third_party/        saba、Bullet（子模块）
-tools/                构建与打包脚本
+native/bin/windows-x64/pmx_bullet.dll     # 实时物理（Bullet 2.82 r2704 + extern "C" 薄接口）
+native/bin/windows-x64/mmdbake.exe       # 离线烘焙（saba + Bullet 3，独立进程、流式管线）
+native/bin/linux-x64/…                   # 同上，按平台构建
+native/bin/macos-arm64/…
 ```
 
-## 许可证
+**缺失不会导致插件加载失败**：`shared/native.py` 解析不到时把对应后端标记为不可用，概览面板直接列出构建提示，并提供"改用实时模块烘焙（进程内）"的退路。
 
-[GPL-2.0-or-later](LICENSE)。第三方组件：saba（MIT）、Bullet（zlib）。
+### 构建
+
+```powershell
+pwsh tools/build_native.ps1              # 两个都建
+pwsh tools/build_native.ps1 -Target pmx_bullet
+pwsh tools/build_native.ps1 -Target mmdbake
+```
+
+脚本自动找同级仓库的 Bullet / saba 源码，产物直接落到 `native/bin/<platform>-<arch>/`。也可手工：
+
+```powershell
+cmake -S native/src -B build/pmx_bullet -DBULLET_ROOT=..\bullet3
+cmake --build build/pmx_bullet --config Release
+
+cmake -S native/mmdbake -B build/mmdbake `
+      -DBULLET3_DIR=..\CheryStage\native\mmdbake\third_party\bullet3 `
+      -DSABA_DIR=..\CheryStage\native\mmdbake\third_party\saba
+cmake --build build/mmdbake --config Release
+```
+
+两处 CMakeLists 都已改成**源码直编 + 一条命令出产物**：不再要求"先编 Bullet 静态库、再编插件"两步，也不再依赖 `find_library` 的平台命名差异。
+
+---
+## 5. 跨平台设计（性能不降的关键）
+
+分三层看，只有最后一层和平台有关：
+
+1. **Python 层**：只用 `bpy / ctypes / subprocess / numpy`，天然跨平台。
+2. **C ABI 层**：`pmx_bullet_api.h` 已按 `_WIN32` 条件导出，符号名统一；`ctypes.CDLL` 对 `.dll / .so / .dylib` 通用。
+3. **进程/IO 层**：原先两处 Windows 专属已收敛到一处——
+   `subprocess.CREATE_NO_WINDOW` 由 `shared/native.popen_kwargs()` 按平台返回，
+   非 Windows 返回空 dict。父进程存活检测建议后续改用管道 EOF（父死 → 读端 EOF），可去掉 `OpenProcess`。
+
+**性能来自原生 C++、多线程求解与流式管线重叠，与操作系统无关**，所以：
+- Windows 上已有的速度，在 Linux/macOS 上只要用同一份源码、同一组编译选项编译即可复现；
+- 不要用 `USE_DOUBLE_PRECISION`，三平台必须一致关掉，否则结果不可比；
+- 多线程求解的求和顺序随线程数变化 → **要跨平台可复现就固定线程数**，放弃"按机器核数自适应"；
+- SSE / NEON 有末位浮点差异，属正常范围，不要按 bit 对齐来验收。
+
+平台回退：`windows-arm64` 会尝试加载 `windows-x64` 产物（有 x64 模拟），`macos-arm64` 同上（Rosetta 2）。回退失败会在概览面板报错，不会静默。
+
+---
+## 6. 性能现状与优化空间
+
+已经在位的：
+- `workflow/` 侧全程 numpy，`foreach_get("matrix")` / `foreach_set("co")` 批量读写；
+- mmd_bake 用独立进程把"Blender 逐帧求值"和"物理解算"重叠起来，UI 不卡；
+- 等待读的流式 IO，避免大帧数据全量驻留。
+
+仍然存在的瓶颈（按收益排序）：
+1. `mmd_bake` 的 `scene.frame_set()` 本身约 7 ms/帧，属于 Blender 内部成本，只能减少调用次数，不能消除；
+2. `realtime/` 侧（源自 MikuMikuPhysics）仍是纯 Python 逐骨同步：每骨每帧对 rest 矩阵求逆、多次 `decompose()` 做阈值比较、每帧新建数组并逐元素构造 Quaternion/Matrix。照 `workflow/` 的写法改用 numpy + `foreach_set` 是最直接的提速点；
+3. `pmx_bullet_api.cpp` 用的是单线程 `btSequentialImpulseConstraintSolver`，而 mmdbake 侧已是多线程求解器。**注意**：Bullet 2.82 的多线程求解器 API 与 2.83+ 不同，直接替换需要验证，建议在升级到 Bullet 3.x 时一并做，不要为它单独动 2.82。
+
+---
+## 7. 已知限制
+
+- 需要 mmd_tools 先导入模型；面板的盘点按 `mmd_type` 判定（`ROOT / RIGID_BODY / JOINT`）。
+- 实时物理与离线烘焙**互斥**：都由 `shared/backend.py` 仲裁，同一时刻只允许一个在跑（两者都会写同一根骨架的 pose，并会临时静音 mmd_tools 的刚体跟踪约束，并发会互相覆盖）。
+- CheryStage 上游自带提醒：MMD 物理烘焙仍在演进，结果与 MMD / MMM 存在差异，重要工程先备份 `.blend`。
+- `mmdbake` 在非 Windows 平台需自行构建；未构建时离线烘焙按钮会直接给出原因，而不是崩在 subprocess 上。
+
+---
+## 8. 开发
+
+- 目录：`realtime/` = 实时，`workflow/` = 烘焙/缓动/渲染，`shared/` = 原生解析、后端仲裁、模型扫描、统一面板，`native/` = 原生源码与二进制。
+- 更新上游：
+  ```powershell
+  git -C ..\MikuMikuPhysics pull
+  git -C ..\CheryStage -c core.longpaths=true submodule update --init --depth 1
+  git -C ..\CheryStage pull
+  ```
+  再按目录把改动搬进 `realtime/` / `workflow/`（两边都无绝对导入，可直接覆盖），并复查三处补丁点：
+  `realtime/config.py` 的 `default_dll_path()`、`workflow/mmd_bake/__init__.py` 的 `EXE_PATH` 与 `_start_proc()`、`shared/backend.py` 的 claim/release 钩子。
+- 语法自查：`python -m compileall -q mmd_studio`。

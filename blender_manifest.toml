@@ -1,0 +1,33 @@
+schema_version = "1.0.0"
+
+id = "mmd_studio"
+version = "1.0.0"
+name = "MMD Studio"
+tagline = "MMD 物理与工作流一体化：实时物理预览 + 离线物理烘焙"
+maintainer = "克里斯提亚娜 (MikuMikuPhysics), Chery (CheryStage)"
+type = "add-on"
+
+blender_version_min = "5.0.0"
+
+tags = ["Animation", "Physics", "Bake", "Render"]
+
+license = [
+    "SPDX:GPL-3.0-or-later",
+]
+
+[permissions]
+files = "读取 PMX/VMD，写入烘焙结果与渲染输出，运行本地物理烘焙进程"
+network = "允许访问在线扩展平台以检查更新"
+
+[build]
+# 原生组件按平台分目录：native/bin/<platform>-<arch>/
+# 缺失时插件仍可加载，仅对应后端不可用（见 shared/native.py 的降级提示）。
+paths_exclude_pattern = [
+    "native/mmdbake/third_party/",
+    "native/mmdbake/build/",
+    "native/src/",
+    "build/",
+    "dist/",
+    "__pycache__/",
+    "*.pyc",
+]
