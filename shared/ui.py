@@ -10,7 +10,7 @@
 
 import bpy
 
-from . import backend, native, scan
+from . import backend, bake_inprocess, native, scan
 
 SCAN_TEXT_KEY = "mmd_studio_scan_text"
 
@@ -119,6 +119,18 @@ class MMDSTUDIO_PT_overview(bpy.types.Panel):
             for line in text.splitlines():
                 col.label(text=line)
 
+        # ---- 进程内烘焙 ----
+        box = layout.box()
+        box.label(text="物理烘焙（进程内）", icon="PHYSICS")
+        col = box.column(align=True)
+        col.operator("mmd_studio.bake_inprocess", icon="REC")
+        probe = col.operator("mmd_studio.bake_inprocess", text="只测 30 帧（不写关键帧）", icon="TIME")
+        probe.probe = True
+        col.label(text="用包内的 Bullet 库直接算，不需要 mmdbake")
+        last = context.scene.get("mmd_studio_last_bake", "")
+        if last:
+            col.label(text=str(last))
+
         box = layout.box()
         box.label(text="使用顺序", icon="INFO")
         col = box.column(align=True)
@@ -131,6 +143,7 @@ class MMDSTUDIO_PT_overview(bpy.types.Panel):
 CLASSES = (
     MMDSTUDIO_OT_scan_scene,
     MMDSTUDIO_OT_use_realtime_bake,
+    bake_inprocess.MMDSTUDIO_OT_bake_inprocess,
     MMDSTUDIO_PT_overview,
 )
 
