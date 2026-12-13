@@ -71,6 +71,15 @@ def _find_fcurve(curves, data_path, index):
     return None
 
 
+def _curve_index(curves):
+    """(data_path, array_index) -> fcurve。
+
+    逐通道写关键帧时若每次都线性扫一遍全部曲线（422 骨 = 4000+ 条），
+    仅查表这一项就会吃掉好几秒；建一次字典即可。
+    """
+    return {(fcu.data_path, fcu.array_index): fcu for fcu in curves}
+
+
 # --------------------------------------------------------------------------- #
 # 参数
 # --------------------------------------------------------------------------- #
@@ -134,7 +143,7 @@ def _fill(fcu, frames, values):
     fcu.update()
 
 
-def _write_channels(pb, curves, frames, loc, quat, eul, aa, sc):
+def _write_channels(pb, index, frames, loc, quat, eul, aa, sc):
     channels = [("location", loc)]
     if pb.rotation_mode == "QUATERNION":
         channels.append(("rotation_quaternion", quat))
@@ -149,13 +158,7 @@ def _write_channels(pb, curves, frames, loc, quat, eul, aa, sc):
         # 不做"恒定通道省略"，避免下游回放时丢数据。
         path = pb.path_from_id(prop)
         for axis in range(values.shape[1]):
-            fcu = _find_fcurve(curves, path, axis)
-            if fcu is None:
-                raise KeyError(f"missing fcurve {path}[{axis}]")
-            _fill(fcu, frames, values[:, axis])
-        path = pb.path_from_id(prop)
-        for axis in range(values.shape[1]):
-            fcu = _find_fcurve(curves, path, axis)
+            fcu = index.get((path, axis))
             if fcu is None:
                 raise KeyError(f"missing fcurve {path}[{axis}]")
             _fill(fcu, frames, values[:, axis])
@@ -205,6 +208,7 @@ def _write_keys(armature, bone_names, raw, start, end):
     curves = _all_fcurves(action) if action is not None else []
     if not curves:
         return _write_keys_fallback(armature, bone_names, raw, start, end)
+    index = _curve_index(curves)
 
     frames = np.arange(start, end + 1, dtype=np.float32)
     n = len(frames)
@@ -232,7 +236,7 @@ def _write_keys(armature, bone_names, raw, start, end):
                 eul[i] = (e.x, e.y, e.z)
 
         try:
-            _write_channels(pb, curves, frames, loc, quat, eul, aa, sc)
+            _write_channels(pb, index, frames, loc, quat, eul, aa, sc)
         except KeyError:
             # 通道布局与预期不一致（自定义 action/slot），退回安全路径
             return _write_keys_fallback(armature, bone_names, raw, start, end)
