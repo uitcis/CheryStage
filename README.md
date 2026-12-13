@@ -108,6 +108,28 @@ cmake --build build/mmdbake --config Release
 2. `realtime/` 侧（源自 MikuMikuPhysics）仍是纯 Python 逐骨同步：每骨每帧对 rest 矩阵求逆、多次 `decompose()` 做阈值比较、每帧新建数组并逐元素构造 Quaternion/Matrix。照 `workflow/` 的写法改用 numpy + `foreach_set` 是最直接的提速点；
 3. `pmx_bullet_api.cpp` 用的是单线程 `btSequentialImpulseConstraintSolver`，而 mmdbake 侧已是多线程求解器。**注意**：Bullet 2.82 的多线程求解器 API 与 2.83+ 不同，直接替换需要验证，建议在升级到 Bullet 3.x 时一并做，不要为它单独动 2.82。
 
+### 多线程烘焙（`--threads`，默认 1）
+
+Bullet 自带的 `btCreateDefaultTaskScheduler()` 在 Windows 上走 `btThreadSupportWin32`，在这台 i5-13400F 上建到第 5 个工作线程即访问冲突（崩在工作线程里，主线程拦不住）。因此 mmdbake 自带了一个 `btITaskScheduler` 实现（`src/sched.cpp`，`std::thread` 池，Windows / Linux 同一份代码），配合 `btDiscreteDynamicsWorldMt` 使用。
+
+实测（607 骨 / 422 物理骨 / 451 刚体 / 668 关节，120 帧 + 120 帧预热，substeps=4）：
+
+| 线程数 | 物理耗时 | 整次烘焙 | 相对 1 线程 | 输出 |
+| --- | --- | --- | --- | --- |
+| 1（默认） | 1.70 s | 1.9 s | 1.00× | 与 1.0.0 逐位一致 |
+| 2 | 1.26 s | 1.4 s | 1.35× | 与 1 线程不同 |
+| 4 | 1.15 s | 1.3 s | **1.48×** | 与 1 线程不同，自身可复现（MD5 固定） |
+| 8 | 1.17 s | 1.3 s | 1.45× | 代码里夹到 4 线程，等同 4 |
+
+2 / 4 / 8 线程的 `.mbk` MD5 完全相同（`D20F9759…`），说明多线程侧对线程数不敏感，只有单线程与多线程之间不同。
+
+**为什么多线程结果和单线程不一样**：单个角色能并行的 island 数量有限，Bullet 的多线程世界会把 island 合并成批次分给不同线程求解，批次划分与单线程不同 → 高斯-赛德尔迭代的接触顺序不同 → 布料/头发这种刚性链条会放大成可见的轨迹差（本测试最大 0.59 m，均值 0.02 m）。这不是"质量下降"，但确实**不是同一份结果**。所以：
+
+- 默认 `--threads 1`：与 1.0.0 逐位一致，跨平台可复现；
+- 想要速度就显式 `--threads 4`（面板里"物理线程数"填 4）：同一线程数下两次烘焙 MD5 完全相同，换机器/换线程数才会变；
+- 超过 4 个线程在这台机器上反而更慢，代码里已夹到 4。
+
+
 ---
 ## 7. 已知限制
 

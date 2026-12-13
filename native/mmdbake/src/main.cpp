@@ -12,7 +12,7 @@
 //   --settle N       extra frames holding the first pose before recording (default 60)
 //   --fps F          physics internal step rate, Hz (default 120)
 //   --substeps N     max physics sub steps per frame (default 10)
-//   --threads N      physics worker threads (default: min(8, CPU cores), 1 = single-threaded)
+//   --threads N      physics worker threads (default: 1 = bit-identical to 1.0.0; 4 is the fastest)
 //   --fields F.mbf   Blender force fields (see fields.h), armature object space
 //   --no-interp      bone-driven bodies jump to each frame's pose at once (MMD behaviour) instead of
 //                    moving with the physics sub steps (see ticks.h)
@@ -55,47 +55,31 @@
 #  include <windows.h>
 #endif
 #include <LinearMath/btThreads.h>
+#include <btBulletCollisionCommon.h>
+#include <btBulletDynamicsCommon.h>
+#include <BulletCollision/CollisionDispatch/btCollisionDispatcherMt.h>
+#include <BulletDynamics/Dynamics/btDiscreteDynamicsWorldMt.h>
+#include <BulletDynamics/ConstraintSolver/btSequentialImpulseConstraintSolverMt.h>
 #include "stream_io.h"
 #include "fields.h"
 #include "ticks.h"
+#include "sched.h"
 
 namespace saba { extern int g_mmdPhysicsThreads; }
 
-// Bullet 的 Win32 线程调度器在部分机器上会直接触发访问冲突（实测 i5-13400F，
-// 建到第 5 个工作线程时崩）。用 SEH 兜住：失败就退回单线程，不让整个烘焙挂掉。
-// 注意：这个函数里不能有需要析构的 C++ 局部对象，否则 __try 无法使用。
+// 线程调度器：不用 Bullet 自带的 btCreateDefaultTaskScheduler()。
+// 它在 Windows 上走 btThreadSupportWin32，实测 i5-13400F 建到第 5 个工作线程时
+// 直接访问冲突，而且崩在工作线程里、主线程拦不住。改用自带的 std::thread 池
+// （src/sched.cpp），Windows / Linux 同一份代码。返回实际线程数（1 = 单线程）。
 static int SetupTaskScheduler(int threads)
 {
-#if defined(_WIN32)
-    // Bullet 的 Win32 线程池在实测机器上会在第 5 个工作线程创建时直接触发访问冲突，
-    // 而且崩在工作线程里，主线程 __try 也拦不住（会把整个烘焙进程带走）。
-    // 在修好之前，Windows 上强制走单线程求解；--threads 仍接受但不生效。
-    (void)threads;
-    std::printf("NOTE: multithreaded solver disabled on Windows (Bullet Win32 scheduler is unstable), using 1 thread\n");
-    return 1;
-#elif defined(_MSC_VER)
-    __try
+    if (threads <= 1) return 1;
+    if (btITaskScheduler* ts = mmdbake::CreateThreadPoolScheduler(threads))
     {
-        btITaskScheduler* ts = btCreateDefaultTaskScheduler();
-        if (ts == nullptr) return 1;
-        ts->setNumThreads(threads);
-        btSetTaskScheduler(ts);
-        return ts->getNumThreads();
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        std::printf("WARN: Bullet task scheduler crashed, falling back to single thread\n");
-        return 1;
-    }
-#else
-    if (btITaskScheduler* ts = btCreateDefaultTaskScheduler())
-    {
-        ts->setNumThreads(threads);
         btSetTaskScheduler(ts);
         return ts->getNumThreads();
     }
     return 1;
-#endif
 }
 
 static std::string ToUtf8(const wchar_t* w)
@@ -125,8 +109,8 @@ int wmain(int argc, wchar_t** argv)
     std::string vmdPath   = ToUtf8(argv[2]);
     std::string outPath   = sceneMode ? std::string() : ToUtf8(argv[3]);
     int startFrame = 0, endFrame = -1, warmup = 60, settle = 60, substeps = 10;
-    // more than ~8 threads only adds overhead for one model (measured)
-    int threads = (int)std::min(8u, std::max(1u, std::thread::hardware_concurrency()));
+    // 默认 1 线程：与 1.0.0 逐位一致。多线程会改变 island 分批，结果不同（见 README）。
+    int threads = 1;
     float fps = 120.0f;
     float dt = 1.0f / 30.0f;
     std::string posePath, fieldsPath;
@@ -176,13 +160,9 @@ int wmain(int argc, wchar_t** argv)
         // Multithreaded Bullet world (must be set up before the models create their physics).
         if (threads > 1)
         {
-            threads = std::min(threads, (int)BT_MAX_THREAD_COUNT);
-            if (btITaskScheduler* ts = btCreateDefaultTaskScheduler())
-            {
-                ts->setNumThreads(threads);
-                btSetTaskScheduler(ts);
-                saba::g_mmdPhysicsThreads = ts->getNumThreads();
-            }
+            // 实测单个角色可并行的 island 数有限：4 线程最快，8 线程反而退化，超过就夹到 4
+            threads = std::min(threads, std::min(4, (int)BT_MAX_THREAD_COUNT));
+            saba::g_mmdPhysicsThreads = SetupTaskScheduler(threads);
         }
         std::printf("physics threads: %d\n", std::max(1, saba::g_mmdPhysicsThreads));
         int rc = RunScene(vmdPath /* = spec file */, warmup, settle, fps, substeps, dt, fieldsPath, interp);
@@ -206,10 +186,11 @@ int wmain(int argc, wchar_t** argv)
     // Multithreaded Bullet world (must be set up before the model creates its physics).
     if (threads > 1)
     {
-        threads = std::min(threads, (int)BT_MAX_THREAD_COUNT);
+        threads = std::min(threads, std::min(4, (int)BT_MAX_THREAD_COUNT));
         saba::g_mmdPhysicsThreads = SetupTaskScheduler(threads);
     }
     std::printf("physics threads: %d\n", std::max(1, saba::g_mmdPhysicsThreads));
+    std::fflush(stdout);
 
     auto model = std::make_shared<saba::PMXModel>();
     std::string dataDir = saba::PathUtil::GetDirectoryName(modelPath);

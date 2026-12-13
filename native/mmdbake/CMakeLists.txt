@@ -76,11 +76,23 @@ add_executable(mmdbake
     src/scene.cpp
     src/stream_io.cpp
     src/fields.cpp
-    src/ticks.cpp)
+    src/ticks.cpp
+    src/sched.cpp)
 target_link_libraries(mmdbake PRIVATE saba)
+
+if(NOT WIN32)
+    # 自带调度器用 std::thread，Linux 下要显式连 pthread
+    find_package(Threads REQUIRED)
+    target_link_libraries(mmdbake PRIVATE Threads::Threads)
+endif()
 
 if(MINGW)
     # 上游用 MinGW 构建：静态链接 + wmain（-municode）
     target_link_options(mmdbake PRIVATE -static -municode)
     set_target_properties(mmdbake PROPERTIES SUFFIX ".exe")
+endif()
+
+if(MSVC)
+    # 源码里有中文注释；不声明 UTF-8 时 MSVC 按 GBK 读，尾字节 0x5C 会把注释续行，编译直接崩
+    target_compile_options(mmdbake PRIVATE /utf-8)
 endif()

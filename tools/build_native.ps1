@@ -105,7 +105,18 @@ if ($Target -in @("all", "mmdbake")) {
     $Bullet3Dir = $Bullet3Dir -replace '\\', '/'
     $SabaDir = $SabaDir -replace '\\', '/'
 
-    # saba 必须打上多线程补丁，否则 mmdbake 链接时缺少 saba::g_mmdPhysicsThreads
+    # 两个补丁都必须打上：
+    #   bullet-mt-island-fix  修 btSimulationIslandManagerMt 对 islandId < 0 的越界写（否则一建 MT 世界就崩）
+    #   saba-multithread      给 saba 加 g_mmdPhysicsThreads 与 MT 世界分支
+    $bulletPatch = Join-Path $pkg "native/mmdbake/patches/bullet-mt-island-fix.patch"
+    $islandMt = Join-Path $Bullet3Dir "src/BulletDynamics/Dynamics/btSimulationIslandManagerMt.cpp"
+    if ((Test-Path $bulletPatch) -and (Test-Path $islandMt) -and
+        -not (Select-String -Path $islandMt -Pattern "islandId >= 0" -Quiet)) {
+        Write-Host "应用 bullet mt-island 补丁"
+        & git -C $Bullet3Dir apply $bulletPatch
+        if ($LASTEXITCODE -ne 0) { throw "bullet 补丁应用失败（$bulletPatch）" }
+    }
+
     $sabaPatch = Join-Path $pkg "native/mmdbake/patches/saba-multithread.patch"
     $sabaPhysics = Join-Path $SabaDir "src/Saba/Model/MMD/MMDPhysics.cpp"
     if ((Test-Path $sabaPatch) -and (Test-Path $sabaPhysics) -and

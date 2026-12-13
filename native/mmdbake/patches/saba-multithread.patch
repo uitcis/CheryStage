@@ -1,8 +1,13 @@
-diff --git a/src/Saba/Model/MMD/MMDPhysics.cpp b/src/Saba/Model/MMD/MMDPhysics.cpp
-index 4b1d5d9..e86300f 100644
+﻿diff --git a/src/Saba/Model/MMD/MMDPhysics.cpp b/src/Saba/Model/MMD/MMDPhysics.cpp
+index 4b1d5d9..bb109ea 100644
 --- a/src/Saba/Model/MMD/MMDPhysics.cpp
 +++ b/src/Saba/Model/MMD/MMDPhysics.cpp
-@@ -14,6 +14,22 @@
+@@ -10,10 +10,25 @@
+ #include "Saba/Base/Log.h"
+ 
+ #include <glm/gtc/matrix_transform.hpp>
++#include <cstdio>
+ 
  #include <btBulletCollisionCommon.h>
  #include <btBulletDynamicsCommon.h>
  
@@ -18,14 +23,12 @@ index 4b1d5d9..e86300f 100644
 +{
 +	// mmdbake: number of physics threads; <= 1 keeps the original single-threaded world
 +	int g_mmdPhysicsThreads = 1;
-+	// mmdbake: also parallelize inside large islands (changes solve order slightly)
-+	bool g_mmdPhysicsSplitIslands = true;
 +}
 +
  namespace saba
  {
  	class MMDMotionState : public btMotionState
-@@ -68,16 +84,34 @@ namespace saba
+@@ -68,16 +83,41 @@ namespace saba
  	{
  		m_broadphase = std::make_unique<btDbvtBroadphase>();
  		m_collisionConfig = std::make_unique<btDefaultCollisionConfiguration>();
@@ -33,16 +36,23 @@ index 4b1d5d9..e86300f 100644
 +#if BT_THREADSAFE
 +		if (g_mmdPhysicsThreads > 1 && btGetTaskScheduler() != nullptr)
 +		{
++			// 多线程世界：island 之间并行（求解器池），单个大 island 内部再切块并行（solverMt）。
++			// 实测在这台 i5-13400F 上是最快的组合；批次划分与单线程不同，结果也随之不同。
++			const int n = g_mmdPhysicsThreads;
++			btConstraintSolver** solvers = new btConstraintSolver*[n];
++			for (int i = 0; i < n; ++i) solvers[i] = new btSequentialImpulseConstraintSolver();
 +			m_dispatcher = std::make_unique<btCollisionDispatcherMt>(m_collisionConfig.get());
-+			auto pool = std::make_unique<btConstraintSolverPoolMt>(g_mmdPhysicsThreads);
++			auto pool = std::make_unique<btConstraintSolverPoolMt>(solvers, n);
++			auto solverMt = std::make_unique<btSequentialImpulseConstraintSolverMt>();
 +			m_world = std::make_unique<btDiscreteDynamicsWorldMt>(
 +				m_dispatcher.get(),
 +				m_broadphase.get(),
 +				pool.get(),
-+				g_mmdPhysicsSplitIslands ? (m_solverMt = std::make_unique<btSequentialImpulseConstraintSolverMt>()).get() : nullptr,
++				solverMt.get(),
 +				m_collisionConfig.get()
 +				);
 +			m_solverPool = std::move(pool);
++			m_solverMt = std::move(solverMt);
 +		}
 +		else
 +#endif
@@ -68,7 +78,7 @@ index 4b1d5d9..e86300f 100644
  
  		m_world->setGravity(btVector3(0, -9.8f * 10.0f, 0));
  
-@@ -111,8 +145,10 @@ namespace saba
+@@ -111,8 +151,10 @@ namespace saba
  		m_broadphase = nullptr;
  		m_collisionConfig = nullptr;
  		m_dispatcher = nullptr;
