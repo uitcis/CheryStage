@@ -1,12 +1,19 @@
 diff --git a/src/Saba/Model/MMD/MMDPhysics.cpp b/src/Saba/Model/MMD/MMDPhysics.cpp
-index 4b1d5d9..600c8f3 100644
+index 4b1d5d9..0c002db 100644
 --- a/src/Saba/Model/MMD/MMDPhysics.cpp
 +++ b/src/Saba/Model/MMD/MMDPhysics.cpp
-@@ -10,10 +10,25 @@
+@@ -1,4 +1,4 @@
+-﻿//
++//
+ // Copyright(c) 2016-2017 benikabocha.
+ // Distributed under the MIT License (http://opensource.org/licenses/MIT)
+ //
+@@ -10,10 +10,26 @@
  #include "Saba/Base/Log.h"
  
  #include <glm/gtc/matrix_transform.hpp>
 +#include <cstdio>
++#include <cstdlib>
  
  #include <btBulletCollisionCommon.h>
  #include <btBulletDynamicsCommon.h>
@@ -28,7 +35,7 @@ index 4b1d5d9..600c8f3 100644
  namespace saba
  {
  	class MMDMotionState : public btMotionState
-@@ -68,16 +83,40 @@ namespace saba
+@@ -68,16 +84,41 @@ namespace saba
  	{
  		m_broadphase = std::make_unique<btDbvtBroadphase>();
  		m_collisionConfig = std::make_unique<btDefaultCollisionConfiguration>();
@@ -42,6 +49,7 @@ index 4b1d5d9..600c8f3 100644
 +			const int n = g_mmdPhysicsThreads;
 +			btConstraintSolver** solvers = new btConstraintSolver*[n];
 +			for (int i = 0; i < n; ++i) solvers[i] = new btSequentialImpulseConstraintSolver();
++			// 窄相按默认 40 个碰撞对一块；实测再细分（8/16）不提速，块越碎每块调度开销越大
 +			m_dispatcher = std::make_unique<btCollisionDispatcherMt>(m_collisionConfig.get());
 +			auto pool = std::make_unique<btConstraintSolverPoolMt>(solvers, n);
 +			m_world = std::make_unique<btDiscreteDynamicsWorldMt>(
@@ -77,7 +85,7 @@ index 4b1d5d9..600c8f3 100644
  
  		m_world->setGravity(btVector3(0, -9.8f * 10.0f, 0));
  
-@@ -111,8 +150,10 @@ namespace saba
+@@ -111,8 +152,10 @@ namespace saba
  		m_broadphase = nullptr;
  		m_collisionConfig = nullptr;
  		m_dispatcher = nullptr;
