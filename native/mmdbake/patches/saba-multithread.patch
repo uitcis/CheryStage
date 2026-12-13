@@ -1,4 +1,4 @@
-﻿diff --git a/src/Saba/Model/MMD/MMDPhysics.cpp b/src/Saba/Model/MMD/MMDPhysics.cpp
+diff --git a/src/Saba/Model/MMD/MMDPhysics.cpp b/src/Saba/Model/MMD/MMDPhysics.cpp
 index 4b1d5d9..bb109ea 100644
 --- a/src/Saba/Model/MMD/MMDPhysics.cpp
 +++ b/src/Saba/Model/MMD/MMDPhysics.cpp

@@ -1,4 +1,4 @@
-﻿diff --git a/src/BulletDynamics/Dynamics/btSimulationIslandManagerMt.cpp b/src/BulletDynamics/Dynamics/btSimulationIslandManagerMt.cpp
+diff --git a/src/BulletDynamics/Dynamics/btSimulationIslandManagerMt.cpp b/src/BulletDynamics/Dynamics/btSimulationIslandManagerMt.cpp
 index 5353fe0..10f147e 100644
 --- a/src/BulletDynamics/Dynamics/btSimulationIslandManagerMt.cpp
 +++ b/src/BulletDynamics/Dynamics/btSimulationIslandManagerMt.cpp
