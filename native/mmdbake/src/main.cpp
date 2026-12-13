@@ -48,12 +48,55 @@
 #include <chrono>
 #include <thread>
 #include <unordered_map>
+#if defined(_MSC_VER)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 #include <LinearMath/btThreads.h>
 #include "stream_io.h"
 #include "fields.h"
 #include "ticks.h"
 
 namespace saba { extern int g_mmdPhysicsThreads; }
+
+// Bullet 的 Win32 线程调度器在部分机器上会直接触发访问冲突（实测 i5-13400F，
+// 建到第 5 个工作线程时崩）。用 SEH 兜住：失败就退回单线程，不让整个烘焙挂掉。
+// 注意：这个函数里不能有需要析构的 C++ 局部对象，否则 __try 无法使用。
+static int SetupTaskScheduler(int threads)
+{
+#if defined(_WIN32)
+    // Bullet 的 Win32 线程池在实测机器上会在第 5 个工作线程创建时直接触发访问冲突，
+    // 而且崩在工作线程里，主线程 __try 也拦不住（会把整个烘焙进程带走）。
+    // 在修好之前，Windows 上强制走单线程求解；--threads 仍接受但不生效。
+    (void)threads;
+    std::printf("NOTE: multithreaded solver disabled on Windows (Bullet Win32 scheduler is unstable), using 1 thread\n");
+    return 1;
+#elif defined(_MSC_VER)
+    __try
+    {
+        btITaskScheduler* ts = btCreateDefaultTaskScheduler();
+        if (ts == nullptr) return 1;
+        ts->setNumThreads(threads);
+        btSetTaskScheduler(ts);
+        return ts->getNumThreads();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        std::printf("WARN: Bullet task scheduler crashed, falling back to single thread\n");
+        return 1;
+    }
+#else
+    if (btITaskScheduler* ts = btCreateDefaultTaskScheduler())
+    {
+        ts->setNumThreads(threads);
+        btSetTaskScheduler(ts);
+        return ts->getNumThreads();
+    }
+    return 1;
+#endif
+}
 
 static std::string ToUtf8(const wchar_t* w)
 {
@@ -164,12 +207,7 @@ int wmain(int argc, wchar_t** argv)
     if (threads > 1)
     {
         threads = std::min(threads, (int)BT_MAX_THREAD_COUNT);
-        if (btITaskScheduler* ts = btCreateDefaultTaskScheduler())
-        {
-            ts->setNumThreads(threads);
-            btSetTaskScheduler(ts);
-            saba::g_mmdPhysicsThreads = ts->getNumThreads();
-        }
+        saba::g_mmdPhysicsThreads = SetupTaskScheduler(threads);
     }
     std::printf("physics threads: %d\n", std::max(1, saba::g_mmdPhysicsThreads));
 
