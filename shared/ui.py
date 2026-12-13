@@ -119,14 +119,13 @@ class MMDSTUDIO_PT_overview(bpy.types.Panel):
             for line in text.splitlines():
                 col.label(text=line)
 
-        # ---- 进程内烘焙 ----
+        # ---- 烘焙入口 ----
+        # 只保留一条路径：下方「MMD 物理烘焙」面板的标准模式（mmdbake + mbk 导入）。
+        # 进程内烘焙（bake_inprocess）不再出按钮，仅作为没有可执行文件时的内部兜底。
         box = layout.box()
-        box.label(text="物理烘焙（进程内）", icon="PHYSICS")
+        box.label(text="物理烘焙", icon="PHYSICS")
         col = box.column(align=True)
-        col.operator("mmd_studio.bake_inprocess", icon="REC")
-        probe = col.operator("mmd_studio.bake_inprocess", text="只测 30 帧（不写关键帧）", icon="TIME")
-        probe.probe = True
-        col.label(text="用包内的 Bullet 库直接算，不需要 mmdbake")
+        col.label(text="烘焙入口：MMD 物理烘焙（标准模式）")
         last = context.scene.get("mmd_studio_last_bake", "")
         if last:
             col.label(text=str(last))

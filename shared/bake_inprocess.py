@@ -14,7 +14,8 @@
 
 为此这里做了两处替代优化，用来追回一部分性能：
     1. 每帧的骨骼姿态用 pose.bones.foreach_get("matrix_basis") 一次性批量读取
-    2. 关键帧先在起始帧建通道，再 keyframe_points.add + foreach_set("co") 一次灌满
+    2. 关键帧写入复用 workflow/mmd_bake 的 write_curve（channelbag + foreach_set），
+       整套插件只保留这一份写关键帧实现
 
 运行方式：模态（TIMER），按时间片推进，界面不假死、可 ESC 取消。
 结束时打印分段耗时——用来看瓶颈到底在 Bullet 里还是在 bpy 里。
@@ -25,59 +26,6 @@ import time
 import bpy
 import numpy as np
 from mathutils import Matrix
-
-
-# --------------------------------------------------------------------------- #
-# 通道定位（兼容 Blender 5.x 的分层 Action）
-# --------------------------------------------------------------------------- #
-def _all_fcurves(action):
-    """收集 action 下的所有 F-Curve，兼容旧式 action.fcurves 与 4.4+ 的 layers/channelbags。
-
-    注意：4.4+ 里 `action.fcurves` 是 legacy 兼容视图，和 channelbag 里的曲线是
-    同一批对象。两边都收会得到重复项，导致同一通道被写两遍（实测写入耗时翻倍），
-    所以这里按指针去重。
-    """
-    curves = []
-    seen = set()
-    sources = []
-    try:
-        sources.append(list(action.fcurves))
-    except Exception:
-        pass
-    try:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for bag in getattr(strip, "channelbags", ()):
-                    sources.append(list(bag.fcurves))
-    except Exception:
-        pass
-    for group in sources:
-        for fcu in group:
-            try:
-                key = fcu.as_pointer()
-            except Exception:
-                key = id(fcu)
-            if key in seen:
-                continue
-            seen.add(key)
-            curves.append(fcu)
-    return curves
-
-
-def _find_fcurve(curves, data_path, index):
-    for fcu in curves:
-        if fcu.data_path == data_path and fcu.array_index == index:
-            return fcu
-    return None
-
-
-def _curve_index(curves):
-    """(data_path, array_index) -> fcurve。
-
-    逐通道写关键帧时若每次都线性扫一遍全部曲线（422 骨 = 4000+ 条），
-    仅查表这一项就会吃掉好几秒；建一次字典即可。
-    """
-    return {(fcu.data_path, fcu.array_index): fcu for fcu in curves}
 
 
 # --------------------------------------------------------------------------- #
@@ -126,104 +74,37 @@ def _initialize(world, context, root, settings):
 
 
 # --------------------------------------------------------------------------- #
-# 关键帧写入
+# 关键帧写入（与 workflow/mmd_bake 共用同一套实现）
 # --------------------------------------------------------------------------- #
-def _fill(fcu, frames, values):
-    kp = fcu.keyframe_points
-    try:
-        kp.clear()
-    except Exception:
-        while len(kp):
-            kp.remove(kp[0])
-    kp.add(len(frames))
-    co = np.empty(len(frames) * 2, dtype=np.float32)
-    co[0::2] = frames
-    co[1::2] = values
-    kp.foreach_set("co", co)
-    fcu.update()
-
-
-def _write_channels(pb, index, frames, loc, quat, eul, aa, sc):
-    channels = [("location", loc)]
-    if pb.rotation_mode == "QUATERNION":
-        channels.append(("rotation_quaternion", quat))
-    elif pb.rotation_mode == "AXIS_ANGLE":
-        channels.append(("rotation_axis_angle", aa))
-    else:
-        channels.append(("rotation_euler", eul))
-    channels.append(("scale", sc))
-
-    for prop, values in channels:
-        # 全量写入：每个物理骨的位置/旋转/缩放、每一帧都要有关键帧，
-        # 不做"恒定通道省略"，避免下游回放时丢数据。
-        path = pb.path_from_id(prop)
-        for axis in range(values.shape[1]):
-            fcu = index.get((path, axis))
-            if fcu is None:
-                raise KeyError(f"missing fcurve {path}[{axis}]")
-            _fill(fcu, frames, values[:, axis])
-
-
-def _sync_action_slot(armature):
-    """把 action slot 绑定到骨架上，否则 4.4+ 的分层 action 不会被求值。
-
-    实测：action 已挂在骨架但 action_slot 为 None 时，关键帧写得再对，播放时
-    姿态也不会跟随动画（拖动时间轴看到的还是旧的静态姿态）。
-    """
-    anim = armature.animation_data
-    if anim is None or anim.action is None or anim.action_slot is not None:
-        return
-    slots = getattr(anim.action, "slots", None)
-    if not slots:
-        return
-    for slot in slots:
-        if getattr(slot, "target_id_type", None) == armature.id_type:
-            anim.action_slot = slot
-            return
-    anim.action_slot = slots[0]
-
-
 def _write_keys(armature, bone_names, raw, start, end):
-    """把 raw[frame, bone, 16] 写成骨骼关键帧，返回实际使用的写入方式。"""
-    created = []
-    for name in bone_names:
-        pb = armature.pose.bones.get(name)
-        if pb is None:
-            continue
-        # 先用当前值在起始帧建一次通道，让 Blender 自己把 action / slot 建正确；
-        # 这些值随后会被整体覆盖。keyframe_insert 带 frame=，不需要切帧。
-        pb.keyframe_insert(data_path="location", frame=start)
-        if pb.rotation_mode == "QUATERNION":
-            pb.keyframe_insert(data_path="rotation_quaternion", frame=start)
-        elif pb.rotation_mode == "AXIS_ANGLE":
-            pb.keyframe_insert(data_path="rotation_axis_angle", frame=start)
-        else:
-            pb.keyframe_insert(data_path="rotation_euler", frame=start)
-        pb.keyframe_insert(data_path="scale", frame=start)
-        created.append(pb)
+    """把 raw[frame, bone, 16] 写进骨架当前 action。
 
-    anim = armature.animation_data
-    action = anim.action if anim is not None else None
-    _sync_action_slot(armature)
-    curves = _all_fcurves(action) if action is not None else []
-    if not curves:
-        return _write_keys_fallback(armature, bone_names, raw, start, end)
-    index = _curve_index(curves)
+    实现在 workflow 里只此一份：直接取 channelbag 的 F-Curve，
+    ``keyframe_points.add`` + ``foreach_set("co")`` 一次灌满，不逐键走 RNA。
+    这里只负责把 matrix_basis 拆成位移 / 旋转 / 缩放三组通道。
+    """
+    from ..workflow.mmd_bake import get_channelbag, write_curve
 
+    cb = get_channelbag(armature)
     frames = np.arange(start, end + 1, dtype=np.float32)
     n = len(frames)
-    pose_index = {pb.name: i for i, pb in enumerate(armature.pose.bones)}
 
-    for pb in created:
-        bi = pose_index[pb.name]
+    pose_index = {pb.name: i for i, pb in enumerate(armature.pose.bones)}
+    written = 0
+    for name in bone_names:
+        pb = armature.pose.bones.get(name)
+        bi = pose_index.get(name)
+        if pb is None or bi is None:
+            continue
+
         loc = np.empty((n, 3), dtype=np.float32)
         quat = np.empty((n, 4), dtype=np.float32)
         eul = np.empty((n, 3), dtype=np.float32)
         aa = np.empty((n, 4), dtype=np.float32)
         sc = np.empty((n, 3), dtype=np.float32)
         for i in range(n):
-            # pose.bones.foreach_get("matrix_basis") 返回的是列主序的 16 个浮点数，
-            # 直接 reshape 成 4x4 会丢掉平移、并把旋转取成逆旋转，必须转置回来。
+            # foreach_get("matrix_basis") 给的是列主序 16 个浮点，必须转置回来，
+            # 否则平移归零、旋转变成逆旋转。
             m = Matrix(raw[i, bi].reshape(4, 4).tolist()).transposed()
             t, r, s = m.decompose()
             loc[i] = (t.x, t.y, t.z)
@@ -235,34 +116,34 @@ def _write_keys(armature, bone_names, raw, start, end):
                 e = m.to_euler(pb.rotation_euler.order)
                 eul[i] = (e.x, e.y, e.z)
 
-        try:
-            _write_channels(pb, index, frames, loc, quat, eul, aa, sc)
-        except KeyError:
-            # 通道布局与预期不一致（自定义 action/slot），退回安全路径
-            return _write_keys_fallback(armature, bone_names, raw, start, end)
+        # 逐帧独立分解出的四元数会出现符号翻转，插值时绕远路；按半球连续化。
+        if pb.rotation_mode == "QUATERNION" and n > 1:
+            for i in range(1, n):
+                if float(np.dot(quat[i], quat[i - 1])) < 0.0:
+                    quat[i] *= -1.0
 
-    return "bulk"
+        group = cb.groups.get(name) or cb.groups.new(name)
+        path = pb.path_from_id("location")
+        for axis in range(3):
+            write_curve(cb, path, axis, group, frames, loc[:, axis])
+        if pb.rotation_mode == "QUATERNION":
+            path = pb.path_from_id("rotation_quaternion")
+            for axis in range(4):
+                write_curve(cb, path, axis, group, frames, quat[:, axis])
+        elif pb.rotation_mode == "AXIS_ANGLE":
+            path = pb.path_from_id("rotation_axis_angle")
+            for axis in range(4):
+                write_curve(cb, path, axis, group, frames, aa[:, axis])
+        else:
+            path = pb.path_from_id("rotation_euler")
+            for axis in range(3):
+                write_curve(cb, path, axis, group, frames, eul[:, axis])
+        path = pb.path_from_id("scale")
+        for axis in range(3):
+            write_curve(cb, path, axis, group, frames, sc[:, axis])
+        written += 1
 
-
-def _write_keys_fallback(armature, bone_names, raw, start, end):
-    """慢但稳的逐帧插入，批量路径遇到未知通道布局时使用。"""
-    pose_index = {pb.name: i for i, pb in enumerate(armature.pose.bones)}
-    for i, frame in enumerate(range(start, end + 1)):
-        for name in bone_names:
-            pb = armature.pose.bones.get(name)
-            if pb is None:
-                continue
-            bi = pose_index[name]
-            pb.matrix_basis = Matrix(raw[i, bi].reshape(4, 4).tolist()).transposed()
-            pb.keyframe_insert(data_path="location", frame=frame)
-            if pb.rotation_mode == "QUATERNION":
-                pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
-            elif pb.rotation_mode == "AXIS_ANGLE":
-                pb.keyframe_insert(data_path="rotation_axis_angle", frame=frame)
-            else:
-                pb.keyframe_insert(data_path="rotation_euler", frame=frame)
-            pb.keyframe_insert(data_path="scale", frame=frame)
-    return "fallback"
+    return f"channelbag/{written}"
 
 
 # --------------------------------------------------------------------------- #
