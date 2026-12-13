@@ -68,6 +68,8 @@ if ($Target -in @("all", "pmx_bullet")) {
     if (-not $Bullet282 -or -not (Test-Path $Bullet282)) {
         throw "找不到 Bullet 2.82 源码。用 -Bullet282 指定（git clone -b 2.82 https://github.com/bulletphysics/bullet3）。"
     }
+    # CMake 会把反斜杠当转义符（D:\Users 里的 \U 会直接报 Invalid character escape）
+    $Bullet282 = $Bullet282 -replace '\\', '/'
     Write-Host "`n== 构建 pmx_bullet（BULLET_ROOT=$Bullet282）"
     $b = Join-Path $buildRoot "pmx_bullet"
     & $Cmake -S (Join-Path $pkg "native/src") -B $b "-DBULLET_ROOT=$Bullet282"
@@ -100,6 +102,18 @@ if ($Target -in @("all", "mmdbake")) {
     }
     if (-not $Bullet3Dir -or -not (Test-Path $Bullet3Dir)) { throw "找不到 bullet3 源码，用 -Bullet3Dir 指定" }
     if (-not $SabaDir -or -not (Test-Path $SabaDir)) { throw "找不到 saba 源码，用 -SabaDir 指定" }
+    $Bullet3Dir = $Bullet3Dir -replace '\\', '/'
+    $SabaDir = $SabaDir -replace '\\', '/'
+
+    # saba 必须打上多线程补丁，否则 mmdbake 链接时缺少 saba::g_mmdPhysicsThreads
+    $sabaPatch = Join-Path $pkg "native/mmdbake/patches/saba-multithread.patch"
+    $sabaPhysics = Join-Path $SabaDir "src/Saba/Model/MMD/MMDPhysics.cpp"
+    if ((Test-Path $sabaPatch) -and (Test-Path $sabaPhysics) -and
+        -not (Select-String -Path $sabaPhysics -Pattern "g_mmdPhysicsThreads" -Quiet)) {
+        Write-Host "应用 saba multithread 补丁"
+        & git -C $SabaDir apply $sabaPatch
+        if ($LASTEXITCODE -ne 0) { throw "saba 补丁应用失败（$sabaPatch）" }
+    }
 
     Write-Host "`n== 构建 mmdbake（bullet3=$Bullet3Dir, saba=$SabaDir）"
     $b = Join-Path $buildRoot "mmdbake"
