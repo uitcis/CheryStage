@@ -381,6 +381,15 @@ def _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index, dist
         group = max(0, min(15, int(rigid.collision_group_number)))
         groups[group].append(rigid)
 
+    # 内层每个候选对都要用到「刚体中心」和「包围盒半径」，而 _rigid_range 走 bpy RNA
+    # （obj.bound_box），是整个 read_model 的最大热点。这两个值对同一个刚体恒定不变，
+    # 预先取一次即可；算术表达式的运算顺序保持原样，结果与逐次调用完全一致。
+    center = {}
+    radius = {}
+    for rigid in rigid_bodies:
+        center[rigid.index] = rigid.local_matrix.to_translation()
+        radius[rigid.index] = _rigid_range(rigid.obj)
+
     pairs = set()
     joint_by_pair = {}
     for joint in joints:
@@ -388,13 +397,20 @@ def _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index, dist
         joint_by_pair[pair] = joint
 
     for rigid_a in rigid_bodies:
-        for group_index in range(16):
-            if not (rigid_a.no_collision_mask & (1 << group_index)):
-                continue
+        mask = int(rigid_a.no_collision_mask) & 0xFFFF
+        if not mask:
+            continue
+        index_a = rigid_a.index
+        center_a = center[index_a]
+        radius_a = radius[index_a]
+        while mask:
+            bit = mask & -mask
+            group_index = bit.bit_length() - 1
+            mask ^= bit
             for rigid_b in groups[group_index]:
-                if rigid_a.index == rigid_b.index:
+                if index_a == rigid_b.index:
                     continue
-                pair = tuple(sorted((rigid_a.index, rigid_b.index)))
+                pair = tuple(sorted((index_a, rigid_b.index)))
                 if pair in pairs:
                     continue
                 joint = joint_by_pair.get(pair)
@@ -402,8 +418,8 @@ def _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index, dist
                     joint.disable_collisions = True
                     pairs.add(pair)
                     continue
-                distance = (rigid_a.local_matrix.to_translation() - rigid_b.local_matrix.to_translation()).length
-                max_distance = distance_scale * (_rigid_range(rigid_a.obj) + _rigid_range(rigid_b.obj)) * 0.5
+                distance = (center_a - center[rigid_b.index]).length
+                max_distance = distance_scale * (radius_a + radius[rigid_b.index]) * 0.5
                 if distance < max_distance:
                     pairs.add(pair)
 
