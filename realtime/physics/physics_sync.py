@@ -342,8 +342,11 @@ def _advance_frame_span(world, scene, settings, frame_delta):
     if frame_delta <= 0:
         return
     substeps_per_frame, timestep = _substeps_per_frame(scene, settings)
-    for _ in range(frame_delta * substeps_per_frame):
-        world.step(timestep * _time_scale(settings), 1)
+    count = frame_delta * substeps_per_frame
+    # 中间子步不写回骨骼：native 侧已经持有刚体状态，下一子步接着算；
+    # 只有最后一个子步的结果才是这一帧要显示的姿态。
+    for i in range(count):
+        world.step(timestep * _time_scale(settings), 1, apply_results=(i == count - 1))
 
 
 def _advance_scene_frames(world, scene, settings, last_frame, target_frame):
@@ -352,9 +355,7 @@ def _advance_scene_frames(world, scene, settings, last_frame, target_frame):
     for frame in range(last_frame + 1, target_frame + 1):
         if int(scene.frame_current) != frame:
             scene.frame_set(frame)
-        world.flush_depsgraph()
         _advance_frame_span(world, scene, settings, 1)
-        world.flush_depsgraph()
 
 
 def _initialize_timeline_world(context, settings, world, root):
@@ -1067,7 +1068,6 @@ class TimelineController:
                 return
 
             self.world.configure_apply_options(_realtime_apply_options(self.settings))
-            self.world.flush_depsgraph()
             frame_delta = frame - self.last_frame
             if frame_delta > 1:
                 self.settings.status = f"{frame_delta} {bpy.app.translations.pgettext_iface('frame catch-up')}"

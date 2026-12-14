@@ -221,14 +221,14 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
         name="Fixed Step",
         description="Physics step interval preset",
         items=(
-            ("HZ_120", "120 Hz (0.00833)", "MMD-like high quality physics step"),
+            ("HZ_120", "120 Hz (0.00833)", "High precision step, about 2x the per-frame cost of 60 Hz"),
             ("HZ_90", "90 Hz (0.01111)", "Hard preset style physics step"),
-            ("HZ_60", "60 Hz (0.01667)", "Legacy/default realtime step"),
+            ("HZ_60", "60 Hz (0.01667)", "Default: MMD-native rate, smoothest playback"),
             ("HZ_240", "240 Hz (0.00417)", "High precision test step"),
             ("HZ_30", "30 Hz (0.03333)", "Low precision preview step"),
             ("CUSTOM", "Custom", "Use the custom fixed step value"),
         ),
-        default="HZ_120",
+        default="HZ_60",
     )
 
     fixed_timestep: bpy.props.FloatProperty(
@@ -808,10 +808,10 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
         return bpy.path.abspath(path) if path else default_dll_path()
 
     def effective_fixed_timestep(self):
-        preset = getattr(self, "fixed_timestep_preset", "HZ_120")
+        preset = getattr(self, "fixed_timestep_preset", "HZ_60")
         if preset == "CUSTOM":
             return float(self.fixed_timestep)
-        return _FIXED_TIMESTEP_VALUES.get(preset, 1.0 / 120.0)
+        return _FIXED_TIMESTEP_VALUES.get(preset, 1.0 / 60.0)
 
     def effective_gravity(self):
         scale = float(getattr(self, "gravity_scale", 1.0))

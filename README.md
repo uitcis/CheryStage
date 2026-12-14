@@ -106,6 +106,22 @@ cmake --build build/mmdbake --config Release
 2. `realtime/` 侧（源自 MikuMikuPhysics）仍是纯 Python 逐骨同步：每骨每帧对 rest 矩阵求逆、多次 `decompose()` 做阈值比较、每帧新建数组并逐元素构造 Quaternion/Matrix。照 `workflow/` 的写法改用 numpy + `foreach_set` 是最直接的提速点；
 3. `pmx_bullet_api.cpp` 用的是单线程 `btSequentialImpulseConstraintSolver`，而 mmdbake 侧已是多线程求解器。**注意**：Bullet 2.82 的多线程求解器 API 与 2.83+ 不同，直接替换需要验证，建议在升级到 Bullet 3.x 时一并做，不要为它单独动 2.82。
 
+#### 实时播放的每帧开销（1.0.3 实测）
+
+测法：`_rt_play_bench.py`，PMX 679 骨 / 5 物理岛，30 fps 时间轴，60 帧取样（毫秒/帧）。
+
+| 配置 | 每帧耗时 | 折算帧率 |
+| --- | --- | --- |
+| 1.0.2（每帧 3 次 depsgraph 刷新 + 4 个子步全部写回） | 64.8 | 15.4 fps |
+| 1.0.3（去冗余刷新 + 只写回末子步，步长 120 Hz） | 45.6 | 21.9 fps |
+| 1.0.3 默认（步长 60 Hz，2 子步） | 36.3 | 27.5 fps |
+| 1.0.3 + 求解迭代 10 | 34.6 | 28.9 fps |
+| 1.0.3 + 步长 30 Hz（1 子步） | 31.1 | 32.1 fps |
+| 关闭物理（`frame_set` 地板） | 4.6 | — |
+
+结论：剩下约 32 ms 里，Bullet 原生 `step` 占大头（单步约 5 ms，与骨架无关的 Python 侧开销已压到约 9 ms），而 depsgraph 刷新已经降到每帧 0 次。要从 27 fps 再往上走，只有两条路：原生侧多线程求解，或继续降步长/迭代数。默认选 60 Hz 是因为它等于 MMD 原生频率，观感与烘焙结果的偏差最小。
+
+
 ### 多线程烘焙（`--threads`，默认 1）
 
 Bullet 自带的 `btCreateDefaultTaskScheduler()` 在 Windows 上走 `btThreadSupportWin32`，在这台 i5-13400F 上建到第 5 个工作线程即访问冲突（崩在工作线程里，主线程拦不住）。因此 mmdbake 自带了一个 `btITaskScheduler` 实现（`src/sched.cpp`，`std::thread` 池，Windows / Linux 同一份代码），配合 `btDiscreteDynamicsWorldMt` 使用。
