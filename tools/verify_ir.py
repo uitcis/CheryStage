@@ -27,12 +27,17 @@ def log(*args):
 
 
 def load_addon_modules():
-    """把 mmdphysic 作为顶层包注入 sys.modules，使相对导入生效。"""
-    # mmdphysic 是扩展包名：把它的父目录加入 sys.path，以 mmdphysic.* 导入，
-    # 这样 shared/realtime/workflow 之间的相对导入才成立。
+    """把扩展包作为顶层包注入 sys.path，使相对导入生效。"""
+    # 扩展包名可能是 mmd_studio（本地）或 mmdphysic（上游）：把它的父目录加入 sys.path，
+    # 以 <包名>.* 导入，这样 shared/realtime/workflow 之间的相对导入才成立。
     parent = os.path.dirname(ADDON_ROOT)
     if parent not in sys.path:
         sys.path.insert(0, parent)
+
+
+def package_name():
+    """返回扩展包的导入名（目录名），用于 importlib。"""
+    return os.path.basename(ADDON_ROOT)
 
 
 def main():
@@ -88,14 +93,15 @@ def main():
 
     # 3) 加载 IR 模块并构造
     load_addon_modules()
+    pkg = package_name()
     try:
-        from mmdphysic.shared import physics_ir_build as build
-        from mmdphysic.shared import physics_ir as ir
-        from mmdphysic.workflow.mmd_bake import scene_model
-    except ImportError:
-        from shared import physics_ir_build as build
-        from shared import physics_ir as ir
-        from workflow.mmd_bake import scene_model
+        mod = __import__(pkg + ".shared", fromlist=["physics_ir_build"])
+        build = __import__(pkg + ".shared.physics_ir_build", fromlist=["x"])
+        ir = __import__(pkg + ".shared.physics_ir", fromlist=["x"])
+        scene_model = __import__(pkg + ".workflow.mmd_bake.scene_model", fromlist=["x"])
+    except ImportError as exc:
+        log("ERROR: 无法导入扩展包模块:", repr(exc))
+        return 2
 
     if not scene_model.has_physics(root):
         log("ERROR: 模型没有物理刚体，无法验证")
