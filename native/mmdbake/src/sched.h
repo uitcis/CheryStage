@@ -13,4 +13,7 @@ namespace mmdbake
 	// threads = 总线程数（含主线程），1 表示纯单线程（返回 nullptr，由调用方自行串行）。
 	// 返回的调度器交给 btSetTaskScheduler() 持有，进程生命周期内不释放。
 	btITaskScheduler* CreateThreadPoolScheduler(int threads);
+
+	// 打点结果（仅 MMDBAKE_PROF=1 时有意义）：parallelFor 调用数、累计墙钟、其中等 worker 的时间
+	bool GetStats(long long* calls, double* wall, double* wait, int* parallelCalls, long long* chunks = nullptr);
 }

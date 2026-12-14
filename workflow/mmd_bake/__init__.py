@@ -476,9 +476,10 @@ class CheryMMDBakeSettings(bpy.types.PropertyGroup):
         name="高速动作平滑", default=True,
         description="跟随骨骼的刚体在每帧的物理子步之间平滑移动，而不是在帧开始时一步跳到位。"
                     "动作很快时可减少裙子、头发穿进身体")
-    threads: IntProperty(name="物理线程数", default=1, min=1, max=4,
-                         description="1 = 单线程，输出与旧版逐位一致；4 = 实测快 1.7 倍（物理耗时 1.70→1.00 s）。"
-                                     "多线程会改变 island 分批，轨迹与单线程不同但抖动更低；8 线程反而更慢，已上限 4")
+    threads: IntProperty(name="物理线程数", default=4, min=1, max=4,
+                         description="4 = 默认，实测快 1.7 倍（1.70→1.00 s），且每帧抖动更低（p99 52→35 mm）；"
+                                     "1 = 与旧版逐位一致（想要历史完全复现时选它）。"
+                                     "多线程会改变 island 分批，轨迹与单线程不同（均值约 3 cm）；8 线程反而更慢，已上限 4")
     use_range: BoolProperty(name="指定帧范围", default=False,
                             description="Blender 动作：默认用场景帧范围；VMD：默认用整个 VMD")
     start: IntProperty(name="起始帧", default=0, min=0)

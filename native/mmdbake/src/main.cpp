@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -66,6 +67,21 @@
 #include "sched.h"
 
 namespace saba { extern int g_mmdPhysicsThreads; }
+
+// ---- profiling (env MMDBAKE_PROF=1): split one frame's physics into activation / step / sync ----
+// ticks::Install already owns the *pre* tick callback, so only the post tick is used here: the gap
+// between two post ticks is one sub step (the first one is measured from the start of Update()).
+static bool g_prof = false;
+static double g_subStep = 0;
+static long long g_subStepCount = 0;
+static std::chrono::steady_clock::time_point g_tickT;
+static void ProfPostTick(btDynamicsWorld*, btScalar)
+{
+	auto n = std::chrono::steady_clock::now();
+	g_subStep += std::chrono::duration<double>(n - g_tickT).count();
+	g_tickT = n;
+	++g_subStepCount;
+}
 
 // 线程调度器：不用 Bullet 自带的 btCreateDefaultTaskScheduler()。
 // 它在 Windows 上走 btThreadSupportWin32，实测 i5-13400F 建到第 5 个工作线程时
@@ -117,6 +133,7 @@ int wmain(int argc, wchar_t** argv)
     bool interp = true;
     float follow = 0.0f;
     int iterations = 0;
+    if (const char* p = std::getenv("MMDBAKE_PROF")) g_prof = (p[0] == '1');
 
     for (int i = sceneMode ? 3 : 4; i < argc; i++)
     {
@@ -350,8 +367,32 @@ int wmain(int argc, wchar_t** argv)
     // Per-phase timers (seconds)
     using clk = std::chrono::steady_clock;
     double tEval = 0, tMorph = 0, tNode = 0, tPhys = 0, tOut = 0;
+    double tAct = 0, tStepIn = 0, tRef = 0, tLoc = 0, tGlob = 0;
     auto since = [](clk::time_point a) { return std::chrono::duration<double>(clk::now() - a).count(); };
+    auto dur = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double>(b - a).count(); };
     double tLoad = since(t0);
+
+    // Same work as PMXModel::UpdatePhysicsAnimation, split into its four parts (profiling only).
+    auto updatePhysicsTimed = [&](float elapsed) {
+        auto* ph = model->GetMMDPhysics();
+        auto* rbs = model->GetPhysicsManager()->GetRigidBodys();
+        auto a = clk::now();
+        for (auto& rb : *rbs) rb->SetActivation(true);
+        auto b = clk::now(); tAct += dur(a, b);
+        g_tickT = b;
+        ph->Update(elapsed);
+        auto c = clk::now(); tStepIn += dur(b, c);
+        for (auto& rb : *rbs) rb->ReflectGlobalTransform();
+        auto d = clk::now(); tRef += dur(c, d);
+        for (auto& rb : *rbs) rb->CalcLocalTransform();
+        auto e = clk::now(); tLoc += dur(d, e);
+        for (size_t i = 0; i < nodeMan->GetNodeCount(); i++)
+        {
+            auto* nd = nodeMan->GetMMDNode(i);
+            if (nd->GetParent() == nullptr) nd->UpdateGlobalTransform();
+        }
+        tGlob += dur(e, clk::now());
+    };
 
     // One animation + physics step (same as MMDModel::UpdateAllAnimation, but timed).
     // weight < 1 blends from the saved base pose (used for warm-up, like SyncPhysics).
@@ -365,7 +406,7 @@ int wmain(int argc, wchar_t** argv)
         model->UpdateNodeAnimation(false);
         auto d = clk::now(); tNode += std::chrono::duration<double>(d - c).count();
         ticks::BeginFrame(dt);
-        model->UpdatePhysicsAnimation(dt);
+        if (g_prof) updatePhysicsTimed(dt); else model->UpdatePhysicsAnimation(dt);
         auto e = clk::now(); tPhys += std::chrono::duration<double>(e - d).count();
         model->UpdateNodeAnimation(true);
         model->EndAnimation();
@@ -403,7 +444,7 @@ int wmain(int argc, wchar_t** argv)
         }
         auto d = clk::now(); tNode += std::chrono::duration<double>(d - a).count();
         ticks::BeginFrame(dt);
-        model->UpdatePhysicsAnimation(dt);
+        if (g_prof) updatePhysicsTimed(dt); else model->UpdatePhysicsAnimation(dt);
         tPhys += since(d);
     };
     auto readPoseFrame = [&](std::vector<float>& dst) -> bool {
@@ -411,6 +452,7 @@ int wmain(int argc, wchar_t** argv)
     };
 
     ticks::Install(model->GetMMDPhysics()->GetDynamicsWorld(), interp);
+    if (g_prof) model->GetMMDPhysics()->GetDynamicsWorld()->setInternalTickCallback(ProfPostTick, nullptr, false);
 
     // Force fields: VMD input has no Blender pose to measure the scale, MMD Tools imports at 0.08
     if (!fieldsPath.empty())
@@ -485,6 +527,28 @@ int wmain(int argc, wchar_t** argv)
     double sec = since(t0);
     std::printf("TIMING load=%.2f eval=%.2f morph=%.2f node=%.2f physics=%.2f output=%.2f\n",
         tLoad, tEval, tMorph, tNode, tPhys, tOut);
+    if (g_prof)
+    {
+        long long calls = 0; double wall = 0, wait = 0; int par = 0; long long chunks = 0;
+        if (mmdbake::GetStats(&calls, &wall, &wait, &par, &chunks))
+            std::printf("SCHED parallelFor=%d chunks=%lld (avg %.1f) wall=%.3f wait=%.3f s (wait %.1f%% of physics)\n",
+                par, chunks, par ? (double)chunks / par : 0.0, wall, wait, tPhys > 0 ? wait * 100.0 / tPhys : 0.0);
+        // islands of the last step: how many solve tasks the world actually hands out
+        {
+            std::map<int, int> isl;
+            for (auto& rb : *model->GetPhysicsManager()->GetRigidBodys())
+                if (!rb->GetRigidBody()->isStaticOrKinematicObject())
+                    ++isl[rb->GetRigidBody()->getIslandTag()];
+            std::vector<std::pair<int, int>> v(isl.begin(), isl.end());
+            std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second > b.second; });
+            std::printf("ISLANDS ");
+            for (size_t i = 0; i < v.size() && i < 8; i++) std::printf("%d ", v[i].second);
+            std::printf("\n");
+        }
+        std::printf("PROF act=%.3f substeps=%.3f other_step=%.3f reflect=%.3f local=%.3f global=%.3f | substeps=%lld avg=%.3f ms\n",
+            tAct, g_subStep, tStepIn - g_subStep, tRef, tLoc, tGlob,
+            g_subStepCount, g_subStepCount ? g_subStep * 1000.0 / (double)g_subStepCount : 0.0);
+    }
     std::printf("DONE %d frames in %.1f s -> %s\n", frameCount, sec, outPath.c_str());
     return 0;
 }

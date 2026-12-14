@@ -147,9 +147,15 @@ cmake --build build/mmdbake --config Release
 
 结论：这一版在没有活跃岛的场景里收益≈0（但结果逐位一致、可复现）；岛数多的重模型才会有实际收益。要继续压 22.9 ms，只能动"子步数"（30 Hz 预设 18.6–19.4 ms），或整体换 Bullet 3.x 的 `btSequentialImpulseConstraintSolverMt` / `btDiscreteDynamicsWorldMt`。
 
+#### 1.0.7：烘焙默认开 4 线程
+
+只改了默认值，没动算法：烘焙面板"物理线程数"默认从 1 改成 4（`--threads` 在 CLI 里仍默认 1，脚本调用行为不变）。同时把本轮针对烘焙的调参记录补进下面的烘焙小节。想让历史结果一模一样就手动填 1。
+
+实时侧本轮没有任何改动：1.0.6 的岛级切片与窄相回退保持原样，1.0.7 的实时表现与 1.0.6 逐位一致。
 
 
-### 多线程烘焙（`--threads`，默认 1）
+
+### 多线程烘焙（`--threads`，面板默认 4）
 
 Bullet 自带的 `btCreateDefaultTaskScheduler()` 在 Windows 上走 `btThreadSupportWin32`，在这台 i5-13400F 上建到第 5 个工作线程即访问冲突（崩在工作线程里，主线程拦不住）。因此 mmdbake 自带了一个 `btITaskScheduler` 实现（`src/sched.cpp`，`std::thread` 池，Windows / Linux 同一份代码），配合 `btDiscreteDynamicsWorldMt` 使用。
 
@@ -157,7 +163,7 @@ Bullet 自带的 `btCreateDefaultTaskScheduler()` 在 Windows 上走 `btThreadSu
 
 | 线程数 | 物理耗时 | 整次烘焙 | 相对 1 线程 | 输出 |
 | --- | --- | --- | --- | --- |
-| 1（默认） | 1.70 s | 1.8 s | 1.00× | 与 1.0.0 逐位一致 |
+| 1（可复现旧版） | 1.70 s | 1.8 s | 1.00× | 与 1.0.0 逐位一致 |
 | 2 | 1.22 s | 1.4 s | 1.39× | 与 1 线程不同 |
 | 4 | 1.00 s | 1.1 s | **1.70×** | 与 1 线程不同，自身可复现（MD5 固定） |
 | 8 | 1.03 s | 1.2 s | 1.65× | 代码里夹到 4 线程，等同 4 |
@@ -177,8 +183,9 @@ Bullet 自带的 `btCreateDefaultTaskScheduler()` 在 Windows 上走 `btThreadSu
 
 所以：
 
-- 默认 `--threads 1`：与 1.0.0 逐位一致，跨平台可复现；
-- 想要速度就显式 `--threads 4`（面板里"物理线程数"填 4）：同一线程数下两次烘焙 MD5 完全相同，换机器/换线程数才会变；
+- **1.0.7 起面板"物理线程数"默认 4**：烘焙快 1.7×，且每帧抖动 p99 从 52 mm 降到 35 mm（轨迹与旧版不同，均值 3 cm、最大约 1 m 的末端差）；
+- 想要历史完全复现就填 1：与 1.0.0 逐位一致，跨平台可复现；
+- 同一线程数下两次烘焙 MD5 完全相同，换机器/换线程数才会变；
 - 超过 4 个线程在这台机器上反而更慢，代码里已夹到 4。
 
 ### 能不能吃满 16 个核？
@@ -215,6 +222,33 @@ Bullet 自带的 `btCreateDefaultTaskScheduler()` 在 Windows 上走 `btThreadSu
 
 1. 用 `btSequentialImpulseConstraintSolverMt` 把单个大 island 切块并行 —— 抖动 p99 从 50 mm 涨到 86 mm，布料出现高频跳动；
 2. 把骨骼求值/写出也并行 —— 这两段总共不到 0.1 s，收益有限。
+
+#### 已试过、确认无效的调参（不用再试）
+
+单子步 1.40 ms（`MMDBAKE_PROF=1` 读数：act 0.003 / substeps 1.347 / other_step 0.004 / reflect 0.021 / local 0.005 / global 0.004 s），97% 花在 Bullet 子步里，子步之外全是零头。围绕子步做的调参实测：
+
+| 调参 | 结果 |
+| --- | --- |
+| island 合批阈值 `m_minimumSolverBatchSize` 1024→32 | 0.746–0.779 s，全在噪声内 |
+| 窄相分块 grain 40/80/160/320（8 线程） | 0.769–0.837 ms·子步，无差别 |
+| 线程 5 / 6 / 8（临时解除 4 线程夹取） | 0.827 / 0.805 / 0.812 ms·子步，4 线程后完全饱和 |
+| 忙等调度器（worker 自旋 + 主线程自旋 done/busy） | 0.807 vs 0.795 无改善；A/B 三次后**不自旋更快**，已删 |
+| P 核绑核（`SetThreadAffinityMask`） | 1.096 vs 1.104 ms·子步，无差别 |
+| `btSequentialImpulseConstraintSolverMt`（island 内再并行） | 0.930 ms·子步，比 0.816 更慢，parallelFor 从 4816 涨到 21434，结果也变 |
+
+调度器本身不是瓶颈：4 线程下 `parallelFor` 调用 4816 次、68229 块（平均 14.2 块/次），**主线程等 worker 只有 0.008–0.012 s（约占 1%）**——唤醒延迟和块粒度都还有余量，是"没有任务可分"。
+
+#### 迭代条数是唯一还能换速度的旋钮
+
+同一份烘焙、1 线程，只改求解迭代次数（`--iterations`）：
+
+| iterations | 单子步 | 相对 10 次 |
+| --- | --- | --- |
+| 1 | 1.311 ms | 0.94× |
+| 10（CLASSIC 预设） | 1.403 ms | 1.00× |
+| 20（STANDARD / INTENSE 预设默认） | 1.708 ms | **1.22×** |
+
+即面板默认的 STANDARD 预设（120 Hz + 插值 + follow 0.5 + 20 次迭代）比 CLASSIC 慢约 44%（4 线程 1.14 s vs 0.79 s），其中 follow 只占 2%、插值 2%，**几乎全部来自多出来的 10 次迭代**。想要更快就选 CLASSIC，代价是关节更容易被拉过角度限制。
 
 
 ---
