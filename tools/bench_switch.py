@@ -29,10 +29,11 @@ def load_modules():
     parent = os.path.dirname(ADDON_ROOT)
     if parent not in sys.path:
         sys.path.insert(0, parent)
-    from mmdphysic.shared import physics_ir as ir
-    from mmdphysic.shared import physics_ir_build as build
-    from mmdphysic.workflow.mmd_bake import scene_model
-    from mmdphysic.realtime.physics import pmx_data_reader
+    pkg = os.path.basename(ADDON_ROOT)
+    ir = __import__(pkg + ".shared.physics_ir", fromlist=["x"])
+    build = __import__(pkg + ".shared.physics_ir_build", fromlist=["x"])
+    scene_model = __import__(pkg + ".workflow.mmd_bake.scene_model", fromlist=["x"])
+    pmx_data_reader = __import__(pkg + ".realtime.physics.pmx_data_reader", fromlist=["x"])
     return ir, build, scene_model, pmx_data_reader
 
 
