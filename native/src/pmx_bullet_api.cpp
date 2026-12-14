@@ -185,13 +185,12 @@ struct PmxWorld {
     PmxWorld()
     {
         collision_configuration = std::make_unique<btDefaultCollisionConfiguration>();
-        dispatcher = std::make_unique<btCollisionDispatcher>(collision_configuration.get());
         broadphase = std::make_unique<btDbvtBroadphase>();
         solver = std::make_unique<btSequentialImpulseConstraintSolver>();
         rebuild_dynamics_world(btVector3(0.0f, -9.8f, 0.0f));
     }
 
-    // 建/重建世界：线程数 >1 时用岛级并行求解的子类，否则保持原版单线程世界。
+    // 建/重建世界：线程数 >1 时用岛级并行求解 + 按对并行的窄相子类，否则保持原版单线程世界。
     void rebuild_dynamics_world(const btVector3& gravity)
     {
         if (dynamics_world) {
@@ -201,7 +200,10 @@ struct PmxWorld {
             for (auto& body : bodies) {
                 dynamics_world->removeRigidBody(body.get());
             }
+            dynamics_world.reset();
         }
+        // 分发器与线程数一起重建（此刻还没有刚体，重建是安全的）。
+        dispatcher = std::make_unique<btCollisionDispatcher>(collision_configuration.get());
         if (thread_count > 1) {
             dynamics_world = std::make_unique<mmdstudio::btMtDiscreteDynamicsWorld>(
                 dispatcher.get(),

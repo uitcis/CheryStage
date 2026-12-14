@@ -13,6 +13,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -21,6 +22,10 @@
 #include <vector>
 
 #include "btBulletDynamicsCommon.h"
+
+#include "BulletCollision/CollisionDispatch/btCollisionDispatcher.h"
+#include "BulletCollision/CollisionDispatch/btCollisionObjectWrapper.h"
+#include "BulletCollision/CollisionDispatch/btManifoldResult.h"
 
 namespace mmdstudio
 {
@@ -140,11 +145,19 @@ public:
 
     void solveConstraints(btContactSolverInfo& solverInfo) override;
 
+    void predictUnconstraintMotion(btScalar timeStep) override;
+
+    void calculateSimulationIslands() override;
+
+    void integrateTransforms(btScalar timeStep) override;
+
     int getThreadCount() const { return pool_.threadCount(); }
 
 private:
     IslandJobPool pool_;
     std::vector<std::unique_ptr<btSequentialImpulseConstraintSolver>> threadSolvers_;
+    std::chrono::steady_clock::time_point lastPredictClock_{};
+    bool predictStampValid_ = false;
 };
 
 } // namespace mmdstudio

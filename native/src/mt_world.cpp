@@ -7,6 +7,12 @@
 
 #include "BulletCollision/CollisionDispatch/btSimulationIslandManager.h"
 
+namespace
+{
+bool mtDebugEnabled();
+void mtDebugAdd(const char* label, double ms);
+} // namespace
+
 namespace mmdstudio
 {
 
@@ -68,6 +74,15 @@ public:
         int numManifolds,
         int islandId) override
     {
+        // btSimulationIslandManager 传进来的 bodies 是"累计前缀"：m_islandBodies 一直
+        // push_back，size 也是累计值，因此第 N 个岛拿到的是前 N 个岛刚体的并集。
+        // 单线程顺序执行时这只是多装配一遍（没有约束的刚体冲量恒为 0，结果不变），
+        // 但并行执行会让不同批写同一批刚体（数据竞争、结果不确定）。
+        // 这里只取"上一次回调之后新增的那一段"，得到互斥的逐岛切片。
+        const int sliceBegin = lastBodyCount_;
+        const int sliceCount = numBodies - sliceBegin;
+        lastBodyCount_ = numBodies;
+
         if (islandId < 0) {
             // 不拆岛：所有东西一次解完，单线程也是这条路径。
             SolveBatch batch;
@@ -91,14 +106,17 @@ public:
             }
         }
 
+        btCollisionObject** islandBodies = bodies + sliceBegin;
+        const int islandBodyCount = sliceCount > 0 ? sliceCount : 0;
+
         if (solverInfo_->m_minimumSolverBatchSize <= 1) {
             SolveBatch batch;
-            append(batch, bodies, numBodies, manifolds, numManifolds, startConstraint, numCurConstraints);
+            append(batch, islandBodies, islandBodyCount, manifolds, numManifolds, startConstraint, numCurConstraints);
             batches_.push_back(std::move(batch));
             return;
         }
 
-        append(current_, bodies, numBodies, manifolds, numManifolds, startConstraint, numCurConstraints);
+        append(current_, islandBodies, islandBodyCount, manifolds, numManifolds, startConstraint, numCurConstraints);
         if (current_.constraints.size() + current_.manifolds.size() > solverInfo_->m_minimumSolverBatchSize) {
             flushCurrent();
         }
@@ -147,6 +165,7 @@ private:
     btContactSolverInfo* solverInfo_;
     btAlignedObjectArray<btTypedConstraint*>& sorted_;
     btDispatcher* dispatcher_;
+    int lastBodyCount_ = 0;
     SolveBatch current_;
     std::vector<SolveBatch> batches_;
 };
@@ -169,7 +188,72 @@ btMtDiscreteDynamicsWorld::btMtDiscreteDynamicsWorld(
     static_cast<btSequentialImpulseConstraintSolver*>(mainSolver);
 }
 
+namespace
+{
+
+bool mtDebugEnabled()
+{
+    static const bool enabled = std::getenv("PMX_MT_DEBUG") != 0;
+    return enabled;
+}
+
+void mtDebugAdd(const char* label, double ms)
+{
+    struct Slot
+    {
+        const char* label;
+        double total;
+        int calls;
+    };
+    static Slot slots[] = {{"collision", 0.0, 0}, {"solve", 0.0, 0}, {"integrate", 0.0, 0}, {"other", 0.0, 0}};
+    for (Slot& slot : slots) {
+        if (std::strcmp(slot.label, label) == 0) {
+            slot.total += ms;
+            ++slot.calls;
+            if (slot.calls % 60 == 0) {
+                std::fprintf(stderr, "[mt] %s avg_ms=%.3f calls=%d\n", label, slot.total / slot.calls, slot.calls);
+            }
+            return;
+        }
+    }
+}
+
+} // namespace
+
 btMtDiscreteDynamicsWorld::~btMtDiscreteDynamicsWorld() = default;
+
+void btMtDiscreteDynamicsWorld::predictUnconstraintMotion(btScalar timeStep)
+{
+    btDiscreteDynamicsWorld::predictUnconstraintMotion(timeStep);
+    if (mtDebugEnabled()) {
+        // 记录本子步"预测结束"的时点，用来量出碰撞检测（含预测性接触）的耗时
+        lastPredictClock_ = std::chrono::steady_clock::now();
+        predictStampValid_ = true;
+    }
+}
+
+void btMtDiscreteDynamicsWorld::calculateSimulationIslands()
+{
+    if (mtDebugEnabled() && predictStampValid_) {
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lastPredictClock_).count();
+        mtDebugAdd("collision", ms);
+        predictStampValid_ = false;
+    }
+    btDiscreteDynamicsWorld::calculateSimulationIslands();
+}
+
+void btMtDiscreteDynamicsWorld::integrateTransforms(btScalar timeStep)
+{
+    if (!mtDebugEnabled()) {
+        btDiscreteDynamicsWorld::integrateTransforms(timeStep);
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    btDiscreteDynamicsWorld::integrateTransforms(timeStep);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    mtDebugAdd("integrate", ms);
+}
 
 void btMtDiscreteDynamicsWorld::solveConstraints(btContactSolverInfo& solverInfo)
 {
@@ -225,7 +309,7 @@ void btMtDiscreteDynamicsWorld::solveConstraints(btContactSolverInfo& solverInfo
         debugBatchSum += batchCount;
         debugSolveMs += ms;
         ++debugCalls;
-        if (debugCalls % 120 == 0) {
+        if (debugCalls % 60 == 0) {
             std::fprintf(
                 stderr,
                 "[mt] calls=%d avg_batches=%.2f avg_solve_ms=%.3f threads=%d\n",
