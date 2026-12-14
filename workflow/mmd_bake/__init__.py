@@ -477,7 +477,7 @@ class CheryMMDBakeSettings(bpy.types.PropertyGroup):
         description="跟随骨骼的刚体在每帧的物理子步之间平滑移动，而不是在帧开始时一步跳到位。"
                     "动作很快时可减少裙子、头发穿进身体")
     smooth_weight: FloatProperty(
-        name="去抖", default=0.5, min=0.0, max=0.85, subtype="FACTOR",
+        name="去抖", default=0.6, min=0.0, max=0.85, subtype="FACTOR",
         description="烘焙完成后对物理骨做时域低通，压掉逐帧抖动（头发、裙摆的高频颤动）。"
                     "不占解算时间。实测 0.5：抖动 p99 降 73%、轨迹均值偏移 1.2 mm；"
                     "0 = 关闭（要历史原样时选它）")

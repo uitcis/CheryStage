@@ -24,8 +24,34 @@ namespace diag
 
     struct Frame
     {
-        float pen = 0, ang = 0, lin = 0;
+        float pen = 0, ang = 0, lin = 0, jit = 0;
     };
+
+    // Per-constraint ring of the last two relative rotation vectors (degrees), for the jitter term.
+    struct JitState
+    {
+        btVector3 rv0, rv1;
+        int have = 0;
+    };
+    inline std::vector<JitState>& Jit()
+    {
+        static std::vector<JitState> v;
+        return v;
+    }
+
+    // Relative rotation of body B in body A's frame, as an axis*angle vector in degrees.
+    inline btVector3 RelRotVec(const btTransform& ta, const btTransform& tb)
+    {
+        btQuaternion q = ta.getRotation().inverse() * tb.getRotation();
+        const btScalar w = btFabs(q.getW());
+        const btScalar s2 = btScalar(1) - w * w;
+        if (s2 < btScalar(1e-12)) return btVector3(0, 0, 0);
+        const btScalar s = btSqrt(s2);
+        const btScalar ang = btScalar(2) * btAcos(w <= 1 ? w : btScalar(1));
+        const btScalar k = ang * btScalar(57.29577951308232) / s;
+        const btScalar sg = q.getW() >= 0 ? btScalar(1) : btScalar(-1);
+        return btVector3(q.x(), q.y(), q.z()) * (k * sg);
+    }
 
     inline std::vector<Frame>& Frames()
     {
@@ -104,6 +130,29 @@ namespace diag
                 if (over > 0) f.lin = std::max(f.lin, (float)(over * kMmPerUnit));
             }
         }
+        // --- jitter: second difference of each joint's relative rotation, degrees ---
+        // Input motion cancels because the parent drives the child: what is left is how much the
+        // child wobbles against its own parent from frame to frame. This is the number that says
+        // "the skirt shivers" without being fooled by a bone that is simply being carried around.
+        if (Jit().size() < (size_t)world->getNumConstraints()) Jit().resize((size_t)world->getNumConstraints());
+        for (int i = 0; i < world->getNumConstraints(); i++)
+        {
+            btTypedConstraint* c = world->getConstraint(i);
+            if (!c || !c->getRigidBodyA().isActive() || !c->getRigidBodyB().isActive()) continue;
+            if (c->getRigidBodyA().isStaticOrKinematicObject() && c->getRigidBodyB().isStaticOrKinematicObject())
+                continue;
+            const btVector3 rv = RelRotVec(c->getRigidBodyA().getWorldTransform(), c->getRigidBodyB().getWorldTransform());
+            JitState& st = Jit()[(size_t)i];
+            if (st.have >= 2)
+            {
+                const btVector3 d = rv - st.rv1 * btScalar(2) + st.rv0;
+                f.jit = std::max(f.jit, (float)d.length());
+            }
+            st.rv0 = st.rv1;
+            st.rv1 = rv;
+            if (st.have < 2) st.have++;
+        }
+
         Frames().push_back(f);
     }
 

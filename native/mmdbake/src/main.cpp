@@ -588,13 +588,15 @@ int wmain(int argc, wchar_t** argv)
     if (diag::On())
     {
         auto& fr = diag::Frames();
-        std::vector<float> p, a, l;
-        for (auto& f : fr) { p.push_back(f.pen); a.push_back(f.ang); l.push_back(f.lin); }
+        std::vector<float> p, a, l, j;
+        for (auto& f : fr) { p.push_back(f.pen); a.push_back(f.ang); l.push_back(f.lin); j.push_back(f.jit); }
         auto sp = diag::Summarize(p), sa = diag::Summarize(a), sl = diag::Summarize(l);
+        auto sj = diag::Summarize(j);
         std::printf("ACCURACY frames=%zu\n", fr.size());
         std::printf("  penetration  mean=%.3f p99=%.3f max=%.3f mm\n", sp.mean, sp.p99, sp.max);
         std::printf("  joint angle  mean=%.3f p99=%.3f max=%.3f deg\n", sa.mean, sa.p99, sa.max);
         std::printf("  joint linear mean=%.3f p99=%.3f max=%.3f mm\n", sl.mean, sl.p99, sl.max);
+        std::printf("  jitter(pre-smooth) mean=%.3f p99=%.3f max=%.3f deg\n", sj.mean, sj.p99, sj.max);
     }
     return 0;
 }
