@@ -297,6 +297,37 @@ def _startup_sync_steps(settings):
     return max(0, min(300, int(getattr(settings, "startup_sync_steps", 30))))
 
 
+_MMD_DISPLAY_TYPES = {"RIGID_BODY", "JOINT"}
+
+
+def _detach_mmd_display_objects(scene):
+    """把刚体/关节显示对象临时从集合摘掉。
+
+    每帧写回骨骼会让 Blender 对整场景做一次二次求值；场景里上千个刚体/关节
+    显示对象会把这一步放大到 10 ms 以上（实测 1125 个对象 ≈ 11.5 ms/帧，摘掉
+    后同样写回只要 0.2 ms）。这些对象只是物理形状的可视化，摘掉不影响解算。
+    """
+    detached = []
+    for obj in scene.objects:
+        if getattr(obj, "mmd_type", "") in _MMD_DISPLAY_TYPES:
+            for coll in list(obj.users_collection):
+                try:
+                    coll.objects.unlink(obj)
+                    detached.append((coll, obj))
+                except RuntimeError:
+                    pass
+    return detached
+
+
+def _reattach_mmd_display_objects(detached):
+    for coll, obj in detached or ():
+        try:
+            if coll.objects.get(obj.name) is None:
+                coll.objects.link(obj)
+        except (RuntimeError, ReferenceError, KeyError):
+            pass
+
+
 def _realtime_apply_options(settings):
     return {
         "update_rigid_objects": bool(getattr(settings, "realtime_update_rigid_objects", False)),
@@ -1028,6 +1059,7 @@ class TimerController:
             self.world.destroy(restore_initial=restore_initial)
         finally:
             _restore_blender_rigidbody_world(self.rigidbody_world, self.previous_rigidbody_enabled)
+            _reattach_mmd_display_objects(getattr(self, "detached_display_objects", None))
             _unregister_controller(self)
             _clear_current_controller(self)
 
@@ -1096,18 +1128,24 @@ class TimelineController:
             self.world.destroy(restore_initial=restore_initial)
         finally:
             _restore_blender_rigidbody_world(self.rigidbody_world, self.previous_rigidbody_enabled)
+            _reattach_mmd_display_objects(getattr(self, "detached_display_objects", None))
             _unregister_controller(self)
             _clear_current_controller(self)
 
 
 def _make_controller(context, settings, world):
+    detached = []
+    if getattr(settings, "realtime_hide_debug_objects", True):
+        detached = _detach_mmd_display_objects(context.scene)
     if settings.timeline_mode:
         controller = TimelineController(world, settings, context.scene)
+        controller.detached_display_objects = detached
         _register_controller(controller)
         bpy.app.handlers.frame_change_post.append(controller.handler)
         return controller
 
     controller = TimerController(world, settings, context.scene)
+    controller.detached_display_objects = detached
     _register_controller(controller)
     bpy.app.timers.register(controller.timer_callback, first_interval=0.0)
     return controller

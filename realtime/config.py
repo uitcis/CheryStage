@@ -543,6 +543,16 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
         default=False,
     )
 
+    realtime_hide_debug_objects: bpy.props.BoolProperty(
+        name="Hide Rigid/Joint Displays While Playing",
+        description=(
+            "Temporarily unlink mmd_tools rigid body and joint display objects while realtime physics "
+            "runs and restore them on stop. Every bone writeback makes Blender re-evaluate the scene, "
+            "and these display-only objects cost 10+ ms per frame on large models"
+        ),
+        default=True,
+    )
+
     realtime_follow_root_motion: bpy.props.BoolProperty(
         name="Follow Root Motion",
         description="Move dynamic rigid bodies with the PMX model root during realtime dragging",
