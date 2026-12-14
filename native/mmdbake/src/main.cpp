@@ -65,6 +65,7 @@
 #include "fields.h"
 #include "ticks.h"
 #include "sched.h"
+#include "smooth.h"
 
 namespace saba { extern int g_mmdPhysicsThreads; }
 
@@ -110,10 +111,11 @@ static void Usage()
     std::fprintf(stderr,
         "usage: mmdbake <model.pmx> <motion.vmd> <out.mbk> [--start N] [--end N]\n"
         "               [--warmup N] [--settle N] [--fps F] [--substeps N] [--threads N]\n"
+        "               [--iterations N] [--smooth W] [--follow F]\n"
         "               [--pose file.mbp] [--dt seconds] [--stream pid] [--fields file.mbf] [--no-interp]\n");
 }
 
-int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsPath, bool interp);
+int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsPath, bool interp, float smooth);
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -133,6 +135,7 @@ int wmain(int argc, wchar_t** argv)
     bool interp = true;
     float follow = 0.0f;
     int iterations = 0;
+    float smooth = 0.0f;   // 烘焙后时域平滑（0 = 关），只作用于物理骨，见文件末尾
     if (const char* p = std::getenv("MMDBAKE_PROF")) g_prof = (p[0] == '1');
 
     for (int i = sceneMode ? 3 : 4; i < argc; i++)
@@ -156,6 +159,7 @@ int wmain(int argc, wchar_t** argv)
         else if (a == "--no-interp") interp = false;
         else if (a == "--follow") follow = std::stof(next());
         else if (a == "--iterations") iterations = std::stoi(next());
+        else if (a == "--smooth") smooth = std::min(1.0f, std::max(0.0f, std::stof(next())));
         else { std::fprintf(stderr, "unknown option: %s\n", a.c_str()); Usage(); return 2; }
     }
     ticks::SetOptions(follow, iterations);
@@ -182,7 +186,7 @@ int wmain(int argc, wchar_t** argv)
             saba::g_mmdPhysicsThreads = SetupTaskScheduler(threads);
         }
         std::printf("physics threads: %d\n", std::max(1, saba::g_mmdPhysicsThreads));
-        int rc = RunScene(vmdPath /* = spec file */, warmup, settle, fps, substeps, dt, fieldsPath, interp);
+        int rc = RunScene(vmdPath /* = spec file */, warmup, settle, fps, substeps, dt, fieldsPath, interp, smooth);
         // Rigid bodies were moved between worlds: skip teardown, all output is already on disk.
         std::fflush(stdout); std::fflush(stderr);
         std::_Exit(rc);
@@ -486,6 +490,10 @@ int wmain(int argc, wchar_t** argv)
     }
 
     std::vector<float> buf(boneCount * 7);
+    // 平滑开启时先把整段动画缓进内存（120 帧 × 600 骨 ≈ 2 MB，1000 帧 ≈ 17 MB），
+    // 否则维持原来的逐帧直写，不动内存占用。
+    std::vector<float> allFrames;
+    if (smooth > 0.0f) allFrames.reserve((size_t)frameCount * boneCount * 7);
     int lastPct = -1;
     for (int f = 0; f < frameCount; f++)
     {
@@ -510,7 +518,8 @@ int wmain(int argc, wchar_t** argv)
             o[0] = q.w; o[1] = q.x; o[2] = q.y; o[3] = q.z;
             o[4] = t.x; o[5] = t.y; o[6] = t.z;
         }
-        std::fwrite(buf.data(), sizeof(float), buf.size(), fp);
+        if (smooth > 0.0f) allFrames.insert(allFrames.end(), buf.begin(), buf.end());
+        else std::fwrite(buf.data(), sizeof(float), buf.size(), fp);
         tOut += since(o0);
 
         int pct = (int)((f + 1) * 200LL / frameCount);
@@ -520,6 +529,14 @@ int wmain(int argc, wchar_t** argv)
             std::printf("PROGRESS %d/%d\n", f + 1, frameCount);
             std::fflush(stdout);
         }
+    }
+    if (smooth > 0.0f)
+    {
+        auto s0 = clk::now();
+        size_t n = SmoothPhysicsFrames(allFrames, frameCount, boneCount, physType, smooth);
+        std::fwrite(allFrames.data(), sizeof(float), allFrames.size(), fp);
+        tOut += since(s0);
+        std::printf("smooth: w=%.2f on %zu physics bones (%d frames)\n", smooth, n, frameCount);
     }
     std::fclose(fp);
     if (pfp) std::fclose(pfp);

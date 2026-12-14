@@ -52,6 +52,7 @@
 #include "stream_io.h"
 #include "fields.h"
 #include "ticks.h"
+#include "smooth.h"
 
 namespace
 {
@@ -99,6 +100,7 @@ namespace
         std::vector<float> cur, firstFrame;   // 7 (armature) + pNb * 7
         glm::mat4 W{1}, Winv{1};
         std::vector<float> obuf;
+        std::vector<float> allFrames;   // 只有开启了去抖平滑时才缓冲整段动画
     };
 
     struct Collider
@@ -201,6 +203,9 @@ namespace
         }
     }
 
+    // 全局：场景模式的去抖强度，0 = 关。由 RunScene 的参数设定。
+    float g_smoothW = 0.0f;
+
     void WriteHeader(SModel& m, int frameCount, int firstFrame)
     {
         auto w32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, m.out); };
@@ -221,9 +226,10 @@ namespace
             std::fwrite(rest, sizeof(float), 3, m.out);
         }
         m.obuf.resize(m.nb * 7);
+        if (g_smoothW > 0.0f) m.allFrames.reserve((size_t)frameCount * m.nb * 7);
     }
 
-    void WriteFrame(SModel& m)
+    void FillFrame(SModel& m)
     {
         for (size_t i = 0; i < m.nb; i++)
         {
@@ -236,7 +242,18 @@ namespace
             o[0] = q.w; o[1] = q.x; o[2] = q.y; o[3] = q.z;
             o[4] = t.x; o[5] = t.y; o[6] = t.z;
         }
+    }
+
+    void WriteFrame(SModel& m)
+    {
+        FillFrame(m);
         std::fwrite(m.obuf.data(), sizeof(float), m.obuf.size(), m.out);
+    }
+
+    void WriteFrameKeep(SModel& m)
+    {
+        if (g_smoothW > 0.0f) { FillFrame(m); m.allFrames.insert(m.allFrames.end(), m.obuf.begin(), m.obuf.end()); }
+        else WriteFrame(m);
     }
 
     bool LoadColliders(const std::string& path, std::vector<Collider>& out, FILE*& fp,
@@ -312,8 +329,9 @@ namespace
     }
 }
 
-int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsArg, bool interp)
+int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsArg, bool interp, float smooth)
 {
+    g_smoothW = smooth;
     using clk = std::chrono::steady_clock;
     auto t0 = clk::now();
     auto since = [](clk::time_point a) { return std::chrono::duration<double>(clk::now() - a).count(); };
@@ -509,9 +527,19 @@ int RunScene(const std::string& specPath, int warmup, int settle, float fps, int
         }
         if (!fields::SetFrame(f)) { std::fprintf(stderr, "ERROR: force field file truncated\n"); return 1; }
         step(false, 1.0f);
-        for (auto& m : models) WriteFrame(m);
+        for (auto& m : models) WriteFrameKeep(m);
         int pct = (int)((f + 1) * 200LL / nf);
         if (pct != lastPct) { lastPct = pct; std::printf("PROGRESS %u/%u\n", f + 1, nf); std::fflush(stdout); }
+    }
+    if (g_smoothW > 0.0f)
+    {
+        for (auto& m : models)
+        {
+            size_t n = SmoothPhysicsFrames(m.allFrames, (int)nf, m.nb, m.physType, g_smoothW);
+            std::fwrite(m.allFrames.data(), sizeof(float), m.allFrames.size(), m.out);
+            std::printf("smooth: w=%.2f on %zu physics bones (%u frames) [%s]\n",
+                        g_smoothW, n, nf, m.outPath.c_str());
+        }
     }
     for (auto& m : models) { std::fclose(m.out); std::fclose(m.pin); }
     if (cfp) std::fclose(cfp);
