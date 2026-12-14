@@ -688,8 +688,8 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
 
     timeline_mode: bpy.props.BoolProperty(
         name="Timeline Mode",
-        description="Step once per frame for deterministic baking workflows",
-        default=False,
+        description="Step once per frame so physics follows timeline playback",
+        default=True,
     )
 
     bake_start: bpy.props.IntProperty(

@@ -41,6 +41,12 @@ class PMXPHYSICS_PT_main(bpy.types.Panel):
         row.operator("pmx_physics.reset", icon="FILE_REFRESH", text="重置")
         row.operator("pmx_physics.step", icon="FRAME_NEXT", text="单步")
 
+        row = layout.row(align=True)
+        row.prop(settings, "timeline_mode", text="跟随时间轴（播放动画时物理生效）")
+
+        if not settings.timeline_mode:
+            layout.label(text="未跟随时间轴：播放动画时物理不会推进", icon="ERROR")
+
         layout.label(text=settings.status or ("运行中" if running else "就绪"),
                      icon="CHECKMARK" if running else "INFO")
 
