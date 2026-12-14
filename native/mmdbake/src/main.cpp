@@ -66,6 +66,7 @@
 #include "ticks.h"
 #include "sched.h"
 #include "smooth.h"
+#include "diag.h"
 
 namespace saba { extern int g_mmdPhysicsThreads; }
 
@@ -111,11 +112,11 @@ static void Usage()
     std::fprintf(stderr,
         "usage: mmdbake <model.pmx> <motion.vmd> <out.mbk> [--start N] [--end N]\n"
         "               [--warmup N] [--settle N] [--fps F] [--substeps N] [--threads N]\n"
-        "               [--iterations N] [--smooth W] [--follow F]\n"
+        "               [--iterations N] [--smooth W] [--follow F] [--boost N] [--diag]\n"
         "               [--pose file.mbp] [--dt seconds] [--stream pid] [--fields file.mbf] [--no-interp]\n");
 }
 
-int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsPath, bool interp, float smooth);
+int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsPath, bool interp, float smooth, int boost);
 
 int wmain(int argc, wchar_t** argv)
 {
@@ -136,6 +137,8 @@ int wmain(int argc, wchar_t** argv)
     float follow = 0.0f;
     int iterations = 0;
     float smooth = 0.0f;   // 烘焙后时域平滑（0 = 关），只作用于物理骨，见文件末尾
+    bool noSleep = false;
+    int boost = 20;        // 每个关节的额外求解迭代（0 = 只按全局次数）；见 README「解算精度」
     if (const char* p = std::getenv("MMDBAKE_PROF")) g_prof = (p[0] == '1');
 
     for (int i = sceneMode ? 3 : 4; i < argc; i++)
@@ -160,6 +163,8 @@ int wmain(int argc, wchar_t** argv)
         else if (a == "--follow") follow = std::stof(next());
         else if (a == "--iterations") iterations = std::stoi(next());
         else if (a == "--smooth") smooth = std::min(1.0f, std::max(0.0f, std::stof(next())));
+        else if (a == "--diag") diag::On() = true;
+        else if (a == "--boost") boost = std::max(0, std::stoi(next()));
         else { std::fprintf(stderr, "unknown option: %s\n", a.c_str()); Usage(); return 2; }
     }
     ticks::SetOptions(follow, iterations);
@@ -186,7 +191,7 @@ int wmain(int argc, wchar_t** argv)
             saba::g_mmdPhysicsThreads = SetupTaskScheduler(threads);
         }
         std::printf("physics threads: %d\n", std::max(1, saba::g_mmdPhysicsThreads));
-        int rc = RunScene(vmdPath /* = spec file */, warmup, settle, fps, substeps, dt, fieldsPath, interp, smooth);
+        int rc = RunScene(vmdPath /* = spec file */, warmup, settle, fps, substeps, dt, fieldsPath, interp, smooth, boost);
         // Rigid bodies were moved between worlds: skip teardown, all output is already on disk.
         std::fflush(stdout); std::fflush(stderr);
         std::_Exit(rc);
@@ -223,6 +228,18 @@ int wmain(int argc, wchar_t** argv)
     model->GetMMDPhysics()->SetFPS(fps);
     model->GetMMDPhysics()->SetMaxSubStepCount(substeps);
     model->InitializeAnimation();
+
+    // 解算精度：MMD 的 6DOF 关节是"弹簧 + 限位"，全局迭代次数对它们几乎无效（实测 20→40 次，
+    // 角度超限只从 17.1° 降到 16.7°，耗时却 +72%）。按关节给的迭代次数才真正生效。
+    {
+        auto* world = model->GetMMDPhysics()->GetDynamicsWorld();
+        if (boost > 0)
+        {
+            for (int i = 0; i < world->getNumConstraints(); i++)
+                if (btTypedConstraint* c = world->getConstraint(i)) c->setOverrideNumSolverIterations(boost);
+            std::printf("joint solver iterations: %d on %d constraints\n", boost, world->getNumConstraints());
+        }
+    }
 
     auto* nodeMan = model->GetNodeManager();
     const size_t boneCount = nodeMan->GetNodeCount();
@@ -411,6 +428,7 @@ int wmain(int argc, wchar_t** argv)
         auto d = clk::now(); tNode += std::chrono::duration<double>(d - c).count();
         ticks::BeginFrame(dt);
         if (g_prof) updatePhysicsTimed(dt); else model->UpdatePhysicsAnimation(dt);
+        diag::Sample(model->GetMMDPhysics()->GetDynamicsWorld());
         auto e = clk::now(); tPhys += std::chrono::duration<double>(e - d).count();
         model->UpdateNodeAnimation(true);
         model->EndAnimation();
@@ -567,5 +585,16 @@ int wmain(int argc, wchar_t** argv)
             g_subStepCount, g_subStepCount ? g_subStep * 1000.0 / (double)g_subStepCount : 0.0);
     }
     std::printf("DONE %d frames in %.1f s -> %s\n", frameCount, sec, outPath.c_str());
+    if (diag::On())
+    {
+        auto& fr = diag::Frames();
+        std::vector<float> p, a, l;
+        for (auto& f : fr) { p.push_back(f.pen); a.push_back(f.ang); l.push_back(f.lin); }
+        auto sp = diag::Summarize(p), sa = diag::Summarize(a), sl = diag::Summarize(l);
+        std::printf("ACCURACY frames=%zu\n", fr.size());
+        std::printf("  penetration  mean=%.3f p99=%.3f max=%.3f mm\n", sp.mean, sp.p99, sp.max);
+        std::printf("  joint angle  mean=%.3f p99=%.3f max=%.3f deg\n", sa.mean, sa.p99, sa.max);
+        std::printf("  joint linear mean=%.3f p99=%.3f max=%.3f mm\n", sl.mean, sl.p99, sl.max);
+    }
     return 0;
 }

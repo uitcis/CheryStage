@@ -205,6 +205,7 @@ namespace
 
     // 全局：场景模式的去抖强度，0 = 关。由 RunScene 的参数设定。
     float g_smoothW = 0.0f;
+    int g_boost = 0;
 
     void WriteHeader(SModel& m, int frameCount, int firstFrame)
     {
@@ -329,9 +330,10 @@ namespace
     }
 }
 
-int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsArg, bool interp, float smooth)
+int RunScene(const std::string& specPath, int warmup, int settle, float fps, int substeps, float dt, const std::string& fieldsArg, bool interp, float smooth, int boost)
 {
     g_smoothW = smooth;
+    g_boost = boost;
     using clk = std::chrono::steady_clock;
     auto t0 = clk::now();
     auto since = [](clk::time_point a) { return std::chrono::duration<double>(clk::now() - a).count(); };
@@ -427,6 +429,14 @@ int RunScene(const std::string& specPath, int warmup, int settle, float fps, int
     }
     SceneFilter filter; filter.interModel = interModel;
     world->getPairCache()->setOverlapFilterCallback(&filter);
+    // 解算精度：MMD 的 6DOF 关节靠"按关节给的迭代次数"才收敛，全局次数几乎无用（见 README）。
+    // 必须放在所有模型的关节都搬进共享世界之后，否则后加入的约束拿不到这个设置。
+    if (g_boost > 0)
+    {
+        for (int i = 0; i < world->getNumConstraints(); i++)
+            if (btTypedConstraint* c = world->getConstraint(i)) c->setOverrideNumSolverIterations(g_boost);
+        std::printf("joint solver iterations: %d on %d constraints\n", g_boost, world->getNumConstraints());
+    }
     if (!ground)
     {
         auto& objs = world->getCollisionObjectArray();
