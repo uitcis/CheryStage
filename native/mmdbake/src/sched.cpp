@@ -18,6 +18,8 @@ namespace
 {
 	constexpr int kMaxThreads = 32;
 
+
+
 	/// 一次 parallelFor / parallelSum 调用的作业描述。栈上分配，主线程要等所有
 	/// 抓到它的线程都退出引用后才能析构（refs 见 Execute / WorkerLoop）。
 	struct Job

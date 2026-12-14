@@ -2,8 +2,10 @@
 
 结构：
     realtime/   实时物理（源自 MikuMikuPhysics 2.2，GPL-3.0-or-later）
-    workflow/   烘焙 / 缓动 / 渲染导出（源自 CheryStage 2.0，GPL-2.0-or-later）
-    shared/     共享层：原生组件解析、后端仲裁、模型扫描、统一面板
+    workflow/   物理烘焙（源自 CheryStage 2.0，GPL-2.0-or-later）
+    shared/     共享层：原生组件解析、后端仲裁
+
+界面只有两块：侧栏「实时物理」与「物理烘焙」。
 
 许可证：本合并作品整体按 GPL-3.0-or-later 分发（GPL-2.0-or-later 允许升级到 GPL-3.0）。
 完整许可证文本见 licenses/ 目录。
@@ -12,10 +14,10 @@
 bl_info = {
     "name": "MMD Studio",
     "author": "克里斯提亚娜 (MikuMikuPhysics), Chery (CheryStage)",
-    "version": (1, 0, 0),
+    "version": (1, 0, 1),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > MMD Studio",
-    "description": "MMD 物理与工作流一体化：实时物理预览 + 离线物理烘焙",
+    "description": "MMD 物理：一个实时、一个烘焙",
     "category": "Animation",
     "license": "GPL-3.0-or-later",
 }
@@ -23,7 +25,6 @@ bl_info = {
 import bpy
 
 from .shared import backend as shared_backend
-from .shared import ui as shared_ui
 
 _realtime_registered = False
 _workflow_registered = False
@@ -84,9 +85,8 @@ def _unregister_workflow():
 
 
 def register():
-    # 共享层先就位：统一面板要引用后端状态，两个子系统也可能查询仲裁结果。
+    # 共享层先就位：两个子系统也可能查询后端仲裁结果。
     shared_backend.register()
-    shared_ui.register()
     _register_realtime()
     _register_workflow()
 
@@ -95,7 +95,6 @@ def unregister():
     # 逆序：先停子系统（会停掉正在运行的物理/烘焙），再拆共享层。
     _unregister_workflow()
     _unregister_realtime()
-    shared_ui.unregister()
     shared_backend.unregister()
 
 

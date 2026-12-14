@@ -1018,12 +1018,11 @@ class CHERY_OT_mmd_bake(bpy.types.Operator):
 
 
 class CHERY_PT_mmd_bake(bpy.types.Panel):
-    bl_label = "MMD 物理烘焙 (Physics Bake)"
+    bl_label = "物理烘焙"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "MMD Studio"
     bl_order = 20
-    bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header(self, context):
         self.layout.label(icon="PHYSICS")
@@ -1031,7 +1030,6 @@ class CHERY_PT_mmd_bake(bpy.types.Panel):
     def draw(self, context):
         s = context.scene.chery_mmd_bake
         lay = self.layout
-        lay.row().prop(s, "tab", expand=True)
         if _Job.running:
             shown = progress_hud.current() if progress_hud.is_active() else _Job.factor
             col = lay.column()
@@ -1041,10 +1039,7 @@ class CHERY_PT_mmd_bake(bpy.types.Panel):
                 col.label(text=f"{_Job.text}  {shown * 100:.0f}%", icon="TIME")
             col.label(text="按 Esc 取消", icon="CANCEL")
             return
-        if s.tab == "SCENE":
-            self._draw_scene(context, lay, s)
-        else:
-            self._draw_single(context, lay, s)
+        self._draw_single(context, lay, s)
         _draw_advanced(lay, s)
 
     def _draw_single(self, context, lay, s):
@@ -1053,6 +1048,9 @@ class CHERY_PT_mmd_bake(bpy.types.Panel):
             lay.label(text="先选中 MMD 模型（根/骨架/网格均可）", icon="INFO")
             return
         lay.label(text=root.name if root is not None else arm.name, icon="ARMATURE_DATA")
+        if not shared_native.find_baker():
+            lay.label(text="烘焙器缺失，无法烘焙", icon="ERROR")
+            lay.label(text=shared_native.missing_baker_hint(), icon="INFO")
         lay.row().prop(s, "source", expand=True)
         vmd = s.source == "VMD"
         if vmd or not scene_model.has_physics(root):
@@ -1070,29 +1068,6 @@ class CHERY_PT_mmd_bake(bpy.types.Panel):
         _draw_common(context, lay, s, vmd)
         lay.operator(CHERY_OT_mmd_bake.bl_idname, icon="PHYSICS").scene_mode = False
         _draw_layers(lay, arm)
-
-    def _draw_scene(self, context, lay, s):
-        models = scene_models(context.scene)
-        if not models:
-            lay.label(text="场景里没有 MMD 模型", icon="INFO")
-            return
-        col = lay.box().column(align=True)
-        for root, arm in models:
-            row = col.row(align=True)
-            row.prop(root, "mmd_bake_include", text="")
-            row.label(text=root.name)
-            tr = layers.find_track(arm)
-            if tr is not None:
-                op = row.operator(CHERY_OT_mmd_layer_toggle.bl_idname, text="", emboss=False,
-                                  icon="PHYSICS" if not tr.mute else "HIDE_ON")
-                op.arm_name = arm.name
-        n = len(pose_input.scene_colliders(context.scene))
-        lay.label(text=f"碰撞体：{n} 个" if n else "碰撞体：无（可用被动刚体）", icon="MESH_CUBE")
-        row = lay.row(align=True)
-        row.prop(s, "inter_model", toggle=True)
-        row.prop(s, "use_ground", toggle=True)
-        _draw_common(context, lay, s, False)
-        lay.operator(CHERY_OT_mmd_bake.bl_idname, text="烘焙全部", icon="PHYSICS").scene_mode = True
 
 
 def _draw_common(context, lay, s, vmd):
