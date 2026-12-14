@@ -90,6 +90,9 @@ PMX_BULLET_API int pmx_bullet_api_version();
 PMX_BULLET_API void* pmx_bullet_create_world();
 PMX_BULLET_API void pmx_bullet_destroy_world(void* world);
 PMX_BULLET_API void pmx_bullet_set_gravity(void* world, float x, float y, float z);
+// 求解线程数：必须在添加刚体之前设置（1 = 原版单线程世界）。
+PMX_BULLET_API int pmx_bullet_set_threads(void* world, int threads);
+PMX_BULLET_API int pmx_bullet_get_threads(void* world);
 PMX_BULLET_API int pmx_bullet_set_solver_iterations(void* world, int iterations);
 PMX_BULLET_API int pmx_bullet_set_joint_quality(
     void* world,

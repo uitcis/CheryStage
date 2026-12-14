@@ -9,9 +9,11 @@
 #include <btBulletDynamicsCommon.h>
 #include <BulletDynamics/ConstraintSolver/btGeneric6DofSpringConstraint.h>
 
+#include "mt_world.h"
+
 namespace {
 
-constexpr int kApiVersion = 9;
+constexpr int kApiVersion = 10;
 constexpr int kSolverIterations = 20;
 constexpr int kConstraintStopErp = 2;
 constexpr int kConstraintStopCfm = 4;
@@ -171,6 +173,7 @@ struct PmxWorld {
     std::vector<int> body_model_ids;
     PmxOverlapFilter overlap_filter;
     int solver_iterations = kSolverIterations;
+    int thread_count = 1;
     bool use_frame_offset = true;
     bool use_locked_joint_pullback = true;
     bool use_resting_body_stabilization = false;
@@ -185,12 +188,36 @@ struct PmxWorld {
         dispatcher = std::make_unique<btCollisionDispatcher>(collision_configuration.get());
         broadphase = std::make_unique<btDbvtBroadphase>();
         solver = std::make_unique<btSequentialImpulseConstraintSolver>();
-        dynamics_world = std::make_unique<btDiscreteDynamicsWorld>(
-            dispatcher.get(),
-            broadphase.get(),
-            solver.get(),
-            collision_configuration.get());
-        dynamics_world->setGravity(btVector3(0.0f, -9.8f, 0.0f));
+        rebuild_dynamics_world(btVector3(0.0f, -9.8f, 0.0f));
+    }
+
+    // 建/重建世界：线程数 >1 时用岛级并行求解的子类，否则保持原版单线程世界。
+    void rebuild_dynamics_world(const btVector3& gravity)
+    {
+        if (dynamics_world) {
+            for (auto& constraint : constraints) {
+                dynamics_world->removeConstraint(constraint.get());
+            }
+            for (auto& body : bodies) {
+                dynamics_world->removeRigidBody(body.get());
+            }
+        }
+        if (thread_count > 1) {
+            dynamics_world = std::make_unique<mmdstudio::btMtDiscreteDynamicsWorld>(
+                dispatcher.get(),
+                broadphase.get(),
+                solver.get(),
+                collision_configuration.get(),
+                thread_count);
+        }
+        else {
+            dynamics_world = std::make_unique<btDiscreteDynamicsWorld>(
+                dispatcher.get(),
+                broadphase.get(),
+                solver.get(),
+                collision_configuration.get());
+        }
+        dynamics_world->setGravity(gravity);
         dynamics_world->getSolverInfo().m_numIterations = solver_iterations;
         dynamics_world->getSolverInfo().m_solverMode |= SOLVER_USE_WARMSTARTING;
         overlap_filter.body_model_ids = &body_model_ids;
@@ -713,6 +740,34 @@ void pmx_bullet_set_gravity(void* world, float x, float y, float z)
     PmxWorld& pmx_world = *static_cast<PmxWorld*>(world);
     pmx_world.dynamics_world->setGravity(btVector3(x, y, z));
     wake_dynamic_bodies(pmx_world);
+}
+
+int pmx_bullet_set_threads(void* world_ptr, int threads)
+{
+    if (!world_ptr) {
+        return 0;
+    }
+    PmxWorld& world = *static_cast<PmxWorld*>(world_ptr);
+    const int clamped = std::max(1, std::min(threads, 64));
+    if (clamped == world.thread_count) {
+        return 1;
+    }
+    // 已经加了刚体就不允许切换：重建世界会丢掉刚体与接触缓存。
+    if (!world.bodies.empty() || !world.constraints.empty()) {
+        return -1;
+    }
+    const btVector3 gravity = world.dynamics_world->getGravity();
+    world.thread_count = clamped;
+    world.rebuild_dynamics_world(gravity);
+    return 1;
+}
+
+int pmx_bullet_get_threads(void* world_ptr)
+{
+    if (!world_ptr) {
+        return 0;
+    }
+    return static_cast<PmxWorld*>(world_ptr)->thread_count;
 }
 
 int pmx_bullet_set_solver_iterations(void* world_ptr, int iterations)

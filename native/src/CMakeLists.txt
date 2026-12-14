@@ -43,8 +43,16 @@ else()
 endif()
 
 # ---- 插件薄接口 ----
-add_library(pmx_bullet SHARED pmx_bullet_api.cpp)
+add_library(pmx_bullet SHARED pmx_bullet_api.cpp mt_world.cpp)
 target_link_libraries(pmx_bullet PRIVATE bullet_static)
+if(MSVC)
+    # 源码是 UTF-8（含中文注释），必须让 MSVC 按 UTF-8 解析，否则代码页 936 会解析出错
+    target_compile_options(pmx_bullet PRIVATE /utf-8)
+endif()
+if(WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(pmx_bullet PRIVATE Threads::Threads)
+endif()
 
 # 输出名固定，Python 侧按平台名查找（shared/native.py 的 LIB_FILENAMES）
 set_target_properties(pmx_bullet PROPERTIES

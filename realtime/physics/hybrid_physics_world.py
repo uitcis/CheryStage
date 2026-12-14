@@ -73,6 +73,7 @@ class HybridPhysicsWorld:
         locked_joint_pullback=True,
         resting_body_stabilization=False,
         apply_options=None,
+        threads=1,
     ):
         self.roots = [root for root in roots if root is not None]
         if not self.roots:
@@ -99,6 +100,7 @@ class HybridPhysicsWorld:
             "locked_joint_pullback": locked_joint_pullback,
             "resting_body_stabilization": resting_body_stabilization,
             "apply_options": self.apply_options,
+            "threads": threads,
         }
 
         self.models = []

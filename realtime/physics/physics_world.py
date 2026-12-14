@@ -79,6 +79,7 @@ def _new_performance():
         "max_smoothing_segments": 1,
         "last_bone_writes": 0,
         "last_object_writes": 0,
+        "threads": 1,
         "interaction_static_scope_count": 0,
         "interaction_dynamic_scope_count": 0,
         "interaction_frozen_dynamic_count": 0,
@@ -278,6 +279,7 @@ class PhysicsWorld:
         locked_joint_pullback=True,
         resting_body_stabilization=False,
         apply_options=None,
+        threads=1,
     ):
         self._view_layer = getattr(context, "view_layer", None)
         self.apply_options = _normalize_apply_options(apply_options)
@@ -328,6 +330,10 @@ class PhysicsWorld:
         )
         self.native = BulletNative(dll_path)
         self.native.create_world()
+        thread_count = max(1, int(threads or 1))
+        if thread_count > 1:
+            self.native.set_threads(thread_count)
+            self.performance["threads"] = thread_count
         self.native.set_solver_iterations(solver_iterations)
         self.native.set_joint_quality(
             use_frame_offset,

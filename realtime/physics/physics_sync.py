@@ -9,6 +9,18 @@ from .shadow_physics_world import ShadowPhysicsWorld
 from .types import MODE_STATIC
 
 
+def _realtime_threads(settings):
+    """求解线程数：0 = 自动（一半核心，最多 8）。岛级并行，结果与单线程逐位一致。"""
+    value = int(getattr(settings, "realtime_threads", 0) or 0)
+    if value > 0:
+        return value
+    try:
+        cores = int(__import__("os").cpu_count() or 4)
+    except Exception:
+        cores = 4
+    return max(1, min(8, cores // 2))
+
+
 _controller = None
 _REGISTRY_KEY = "pmx_physics.controllers"
 _RIGIDBODY_DISABLE_KEY = "pmx_physics.rigidbody_disable_state"
@@ -469,6 +481,7 @@ def _initialize_world(context, settings, world, root, startup_sync=True, apply_o
         settings.locked_joint_pullback,
         settings.resting_body_stabilization,
         apply_options,
+        _realtime_threads(settings),
     )
     _publish_performance(settings, world)
 
@@ -1185,6 +1198,7 @@ def _initialize_shared_world(context, settings, world, roots):
         settings.locked_joint_pullback,
         settings.resting_body_stabilization,
         _realtime_apply_options(settings),
+        threads=_realtime_threads(settings),
     )
     _publish_performance(settings, world)
 

@@ -8,7 +8,7 @@ from . import transforms
 from ...shared import native as shared_native
 
 
-EXPECTED_API_VERSION = 9
+EXPECTED_API_VERSION = 10
 
 
 class NativeError(RuntimeError):
@@ -138,6 +138,10 @@ class BulletNative:
         lib.pmx_bullet_create_world.restype = ctypes.c_void_p
         lib.pmx_bullet_destroy_world.argtypes = [ctypes.c_void_p]
         lib.pmx_bullet_set_gravity.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+        lib.pmx_bullet_set_threads.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.pmx_bullet_set_threads.restype = ctypes.c_int
+        lib.pmx_bullet_get_threads.argtypes = [ctypes.c_void_p]
+        lib.pmx_bullet_get_threads.restype = ctypes.c_int
         lib.pmx_bullet_set_solver_iterations.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.pmx_bullet_set_solver_iterations.restype = ctypes.c_int
         lib.pmx_bullet_set_joint_quality.argtypes = [
@@ -206,6 +210,19 @@ class BulletNative:
             float(pmx_gravity.y),
             float(pmx_gravity.z),
         )
+
+    def set_threads(self, threads):
+        """在添加刚体之前设置求解线程数；1 = 原版单线程世界。"""
+        threads = int(threads)
+        if threads < 1:
+            threads = 1
+        result = int(self.lib.pmx_bullet_set_threads(self.handle, threads))
+        if result < 0:
+            raise NativeError("pmx_bullet_set_threads must be called before adding rigid bodies")
+        self._check(result, "set_threads")
+
+    def get_threads(self):
+        return int(self.lib.pmx_bullet_get_threads(self.handle))
 
     def set_solver_iterations(self, iterations):
         self._check(

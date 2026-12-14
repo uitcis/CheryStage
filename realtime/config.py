@@ -553,6 +553,18 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
         default=True,
     )
 
+    realtime_threads: bpy.props.IntProperty(
+        name="Physics Threads",
+        description=(
+            "Threads used to solve the constraint islands inside Bullet. 0 = auto (half of the CPU cores, "
+            "max 8). The solver keeps Bullet's original island batching, so the result is bit-identical "
+            "to single threaded solving; 1 = original single threaded path"
+        ),
+        default=0,
+        min=0,
+        max=64,
+    )
+
     realtime_follow_root_motion: bpy.props.BoolProperty(
         name="Follow Root Motion",
         description="Move dynamic rigid bodies with the PMX model root during realtime dragging",

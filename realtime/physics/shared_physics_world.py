@@ -76,6 +76,7 @@ class SharedPhysicsWorld:
         resting_body_stabilization=False,
         apply_options=None,
         initial_body_matrices_by_root=None,
+        threads=1,
     ):
         roots = [root for root in roots if root is not None]
         if not roots:
@@ -94,6 +95,10 @@ class SharedPhysicsWorld:
 
         self.native = BulletNative(dll_path)
         self.native.create_world()
+        thread_count = max(1, int(threads or 1))
+        if thread_count > 1:
+            self.native.set_threads(thread_count)
+            self.performance["threads"] = thread_count
         self.native.set_cross_model_body_pair_filter_enabled(self._contact_gate_enabled)
         self.native.set_solver_iterations(solver_iterations)
         self.native.set_joint_quality(
