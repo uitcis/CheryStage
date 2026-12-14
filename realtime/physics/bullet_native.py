@@ -260,6 +260,74 @@ class BulletNative:
             "set_stabilization",
         )
 
+    def add_model_from_ir(self, ir_model, initial_matrices=None):
+        """用统一物理 IR 装配刚体 + 关节 + 非碰撞对（字段与旧路径逐位等价）。
+
+        由 PhysicsModel.to_native_descs() 提供 desc 字典；initial_matrices 仍按刚体 index
+        覆盖初始变换，语义与 add_rigid_bodies() 完全一致。
+        """
+        rigid_descs, joint_descs = ir_model.to_native_descs()
+        initial_matrices = initial_matrices or {}
+
+        array_type = NativeRigidDesc * len(rigid_descs)
+        array = array_type()
+        for i, d in enumerate(rigid_descs):
+            desc = array[i]
+            desc.index = d["index"]
+            desc.shape = d["shape"]
+            desc.mode = d["mode"]
+            _fill3(desc.size, d["size"])
+            desc.mass = float(d["mass"])
+            desc.friction = float(d["friction"])
+            desc.restitution = float(d["restitution"])
+            desc.linear_damping = float(d["linear_damping"])
+            desc.angular_damping = float(d["angular_damping"])
+            desc.collision_group = ctypes.c_uint16(d["collision_group"]).value
+            desc.collision_mask = ctypes.c_uint16(d["collision_mask"]).value
+            matrix = initial_matrices.get(d["index"], None)
+            if matrix is not None:
+                position, rotation = transforms.blender_matrix_to_pmx_transform(matrix)
+                rotation = (rotation.x, rotation.y, rotation.z, rotation.w)
+            else:
+                position, rotation = d["position"], d["rotation"]
+            # IR 的 rotation 与 transforms 返回值都是 (x,y,z,w)，与 NativeRigidDesc.rotation 布局一致
+            _fill3(desc.position, position)
+            _fill4(desc.rotation, rotation)
+        self._check(self.lib.pmx_bullet_add_rigid_bodies(self.handle, array, len(array)), "add_rigid_bodies")
+
+        pairs = ir_model.non_collision_pairs
+        if pairs:
+            pair_type = NativeNonCollisionPair * len(pairs)
+            pair_array = pair_type()
+            for i, (a, b) in enumerate(pairs):
+                pair_array[i].rigid_a = int(a)
+                pair_array[i].rigid_b = int(b)
+            self._check(
+                self.lib.pmx_bullet_add_non_collision_pairs(self.handle, pair_array, len(pair_array)),
+                "add_non_collision_pairs",
+            )
+
+        j_type = NativeJointDesc * len(joint_descs)
+        j_array = j_type()
+        for i, d in enumerate(joint_descs):
+            j = j_array[i]
+            j.index = d["index"]
+            j.rigid_a = d["rigid_a"]
+            j.rigid_b = d["rigid_b"]
+            j.disable_collisions = int(d["disable_collisions"])
+            _fill3(j.position, d["position"])
+            _fill4(j.rotation, d["rotation"])  # (x,y,z,w)，与 NativeJointDesc.rotation 布局一致
+            for key, field in (("linear_lower", j.linear_lower), ("linear_upper", j.linear_upper),
+                               ("angular_lower", j.angular_lower), ("angular_upper", j.angular_upper),
+                               ("spring_linear", j.spring_linear), ("spring_linear_damping", j.spring_linear_damping),
+                               ("spring_angular", j.spring_angular), ("spring_angular_damping", j.spring_angular_damping)):
+                _fill3(field, d[key])
+            j.joint_stop_erp = float(d["joint_stop_erp"])
+            j.joint_stop_cfm = float(d["joint_stop_cfm"])
+            j.locked_joint_stop_erp = float(d["locked_joint_stop_erp"])
+            j.locked_joint_stop_cfm = float(d["locked_joint_stop_cfm"])
+        self._check(self.lib.pmx_bullet_add_joints(self.handle, j_array, len(j_array)), "add_joints")
+
     def add_rigid_bodies(self, model, initial_matrices=None):
         initial_matrices = initial_matrices or {}
         array_type = NativeRigidDesc * len(model.rigid_bodies)

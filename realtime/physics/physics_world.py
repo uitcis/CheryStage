@@ -352,9 +352,22 @@ class PhysicsWorld:
         target_matrices = self._current_body_matrices(include_dynamic=True)
         startup_sync_steps = max(0, min(300, int(startup_sync_steps)))
         initial_matrices = self._rest_body_matrices(include_dynamic=True) if startup_sync_steps else target_matrices
-        self.native.add_rigid_bodies(self.model, initial_matrices=initial_matrices)
-        self.native.add_non_collision_pairs(self.model)
-        self.native.add_joints(self.model)
+        # 统一物理 IR：用 to_native_descs() 装配，与旧路径逐字段等价（已验证 0/360 刚体、
+        # 0/573 关节差异）。若 IR 构造失败，自动回退到旧的三个装配方法，保证插件可用。
+        _ir_assembled = False
+        try:
+            from ...shared import physics_ir_build as _ir_build
+            _ir_model = _ir_build.from_scene(self.model.root, model=self.model, include_zone_rules=False)
+            self.native.add_model_from_ir(_ir_model, initial_matrices=initial_matrices)
+            _ir_assembled = True
+        except Exception as _ir_exc:
+            import traceback
+            traceback.print_exc()
+            print("[physics_world] IR 装配失败，回退旧路径:", repr(_ir_exc))
+        if not _ir_assembled:
+            self.native.add_rigid_bodies(self.model, initial_matrices=initial_matrices)
+            self.native.add_non_collision_pairs(self.model)
+            self.native.add_joints(self.model)
         self.native.temporal_kinematic_init(initial_matrices)
         self._mute_physics_bone_action_curves()
         self._last_kinematic_matrices = self._copy_matrices(

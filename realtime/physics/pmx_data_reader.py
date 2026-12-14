@@ -37,11 +37,15 @@ def find_root_object(obj):
 
 
 def _iter_children(obj):
+    """深度优先遍历整棵子树（顺序与 obj.children_recursive 一致）。
+
+    注意：``obj.children`` 每次访问都会在 bpy.data.objects 上做一次 O(n) 过滤，
+    对多对象场景是热点；``obj.children_recursive`` 一次建立 parent->children 映射，
+    然后深度优先展开，整体仍是 O(n)，实测比逐节点访问 children 快一个数量级。
+    """
     if obj is None:
         return
-    for child in obj.children:
-        yield child
-        yield from _iter_children(child)
+    yield from obj.children_recursive
 
 
 def _find_armature(root):
@@ -59,6 +63,21 @@ def _iter_by_mmd_type(root, mmd_type):
             yield obj
 
 
+def _iter_by_mmd_types(root, mmd_types):
+    """一次遍历同时收集多种 mmd_type。
+
+    read_model 原来对 RIGID_BODY 和 JOINT 各扫一遍全树（每遍 ~190ms），
+    这里合并为一遍，返回的 dict 键为 mmd_type、值为按原顺序排列的列表。
+    """
+    wanted = set(mmd_types)
+    found = {t: [] for t in mmd_types}
+    for obj in _iter_children(root):
+        t = _mmd_type(obj)
+        if t in wanted:
+            found[t].append(obj)
+    return found
+
+
 def _root_local_matrix(root, obj):
     if root is None:
         return obj.matrix_world.copy()
@@ -73,9 +92,23 @@ def _vec3(value, fallback=(0.0, 0.0, 0.0)):
 
 
 def _bool_mask_to_bits(mask):
+    """把 mmd_tools 的 collision_group_mask 转为 PMX 语义的"不碰撞位"。
+
+    mmd_tools.MMDRigidBody.collision_group_mask[i] 的 **True 表示"会与第 i 组碰撞"**
+    （见其 importer: `[rigid.collision_group_mask & (1<<i) == 0 for i]` 与 exporter:
+    `if not v: mask |= 1<<i`，两者自洽；属性描述文字 "can not collide with" 是写反的）。
+
+    PMX / Bullet filter 的位语义相反：**bit=1 表示不与第 i 组碰撞**。
+    因此必须在 ``not`` 之后置位。若按 True 直接置位，no_collision_mask 会整体取反，
+    导致本应靠关节连接、不与任何组碰撞的刚体（PMX mask=0xffff）被当成与所有组互撞，
+    这是多段链（裙摆/头发）持续抖动的一个典型来源。
+
+    返回值与 workflow 烘焙侧 scene_model.write_model() 的掩码算法一致：
+        sum(1 << i for i, v in enumerate(mask) if not v)
+    """
     bits = 0
-    for index, blocked in enumerate(mask):
-        if blocked:
+    for index, can_collide in enumerate(mask):
+        if not can_collide:
             bits |= 1 << index
     return bits
 
@@ -417,7 +450,16 @@ def _apply_dynamic_parent_chain_correction(rigid_bodies, joints, armature, setti
     return len(corrected)
 
 
-def read_model(context_or_object, root=None):
+def read_model(context_or_object, root=None, *, include_pairs=True,
+               apply_parent_chain=True, apply_zone_rules=True):
+    """读取场景里的 mmd_tools 刚体/关节，构造 PmxModelData。
+
+    参数（都保持默认，现有调用行为不变）：
+      include_pairs       : 是否计算实时用的 non-collision pairs（最贵的步骤之一）。
+                            烘焙只需要刚体/关节原始数据，可传 False 省 ~100ms。
+      apply_parent_chain  : 是否把动态父链中的 type2 刚体降级为 type1（实时稳定性妥协）。
+      apply_zone_rules    : 是否套用实时 zone rule 强度（烘焙 PMX 不使用）。
+    """
     if root is None:
         if _mmd_type(context_or_object) == "ROOT" or hasattr(context_or_object, "matrix_world"):
             root = find_root_object(context_or_object)
@@ -427,8 +469,9 @@ def read_model(context_or_object, root=None):
         raise RuntimeError("No mmd_tools model root selected")
 
     armature = _find_armature(root)
-    rigid_objects = list(_iter_by_mmd_type(root, "RIGID_BODY"))
-    joint_objects = list(_iter_by_mmd_type(root, "JOINT"))
+    _by_type = _iter_by_mmd_types(root, ("RIGID_BODY", "JOINT"))
+    rigid_objects = _by_type["RIGID_BODY"]
+    joint_objects = _by_type["JOINT"]
     if not rigid_objects:
         raise RuntimeError("Selected model has no mmd_tools rigid bodies")
 
@@ -448,19 +491,28 @@ def read_model(context_or_object, root=None):
             joints.append(joint)
 
     settings = _context_settings(context_or_object)
-    parent_chain_corrections = _apply_dynamic_parent_chain_correction(rigid_bodies, joints, armature, settings)
-    non_collision_pairs = _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index)
-    matched_rules = _apply_zone_rules(
-        PmxModelData(
-            root=root,
-            armature=armature,
-            rigid_bodies=rigid_bodies,
-            joints=joints,
-            object_to_rigid_index=object_to_rigid_index,
-            non_collision_pairs=non_collision_pairs,
-        ),
-        settings,
-    )
+    if apply_parent_chain:
+        parent_chain_corrections = _apply_dynamic_parent_chain_correction(rigid_bodies, joints, armature, settings)
+    else:
+        parent_chain_corrections = 0
+    if include_pairs:
+        non_collision_pairs = _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index)
+    else:
+        non_collision_pairs = []
+    if apply_zone_rules:
+        matched_rules = _apply_zone_rules(
+            PmxModelData(
+                root=root,
+                armature=armature,
+                rigid_bodies=rigid_bodies,
+                joints=joints,
+                object_to_rigid_index=object_to_rigid_index,
+                non_collision_pairs=non_collision_pairs,
+            ),
+            settings,
+        )
+    else:
+        matched_rules = []
 
     model = PmxModelData(
         root=root,

@@ -134,3 +134,77 @@ def write_model(root, arm, path):
     with open(path, "wb") as f:
         f.write(o.b)
     return len(pbs), len(rigids), len(joints)
+
+
+def write_model_from_ir(model, path):
+    """把统一物理 IR 写成 mmdbake 用的精简 PMX 2.0。
+
+    与 write_model() 产出的字节应当逐位相同（同一份坐标换算，只是收敛到 IR 一处）。
+    model 由 shared.physics_ir_build.from_scene() 构造。
+    """
+    with open(path, "wb") as f:
+        f.write(model.to_pmx_bytes())
+    return len(model.bones), len(model.rigids), len(model.joints)
+
+
+def compare_with_ir(root, arm, tmp_prefix):
+    """在 Blender 内核对旧路径与 IR 路径的 PMX 字节是否一致。
+
+    返回 (相同与否, 旧字节数, IR 字节数, 首个差异偏移或 None)。
+    这是切换到 IR 前的回归关卡；不一致时不要替换 _model_file 的调用。
+    """
+    import os
+    try:
+        from ...shared import physics_ir_build
+    except ImportError:
+        from shared import physics_ir_build
+
+    old_path = tmp_prefix + "_legacy.pmx"
+    ir_path = tmp_prefix + "_ir.pmx"
+    write_model(root, arm, old_path)
+    ir_model = physics_ir_build.from_scene(root)
+    write_model_from_ir(ir_model, ir_path)
+    with open(old_path, "rb") as f:
+        old = f.read()
+    with open(ir_path, "rb") as f:
+        new = f.read()
+    for path in (old_path, ir_path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    diff = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), None)
+    if len(old) != len(new) and diff is None:
+        diff = min(len(old), len(new))
+    return old == new, len(old), len(new), diff
+
+
+def compare_with_bake(root, arm, tmp_prefix):
+    """核对生产快速路径 from_scene_bake() 与旧 write_model() 的字节一致性。
+
+    返回 (相同与否, 旧字节数, 快速路径字节数, 首个差异偏移或 None)。
+    """
+    import os
+    try:
+        from ...shared import physics_ir_build
+    except ImportError:
+        from shared import physics_ir_build
+
+    old_path = tmp_prefix + "_legacy.pmx"
+    fast_path = tmp_prefix + "_fast.pmx"
+    write_model(root, arm, old_path)
+    bake_model = physics_ir_build.from_scene_bake(root, arm)
+    write_model_from_ir(bake_model, fast_path)
+    with open(old_path, "rb") as f:
+        old = f.read()
+    with open(fast_path, "rb") as f:
+        new = f.read()
+    for path in (old_path, fast_path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    diff = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), None)
+    if len(old) != len(new) and diff is None:
+        diff = min(len(old), len(new))
+    return old == new, len(old), len(new), diff
