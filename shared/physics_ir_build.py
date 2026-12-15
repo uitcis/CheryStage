@@ -17,9 +17,11 @@
 import re
 from typing import Any, Optional
 
+import bpy
 from mathutils import Matrix, Vector
 
 from . import physics_ir as ir
+from .hair_collision_policy import apply_hair_self_collision_policy
 try:
     from ..realtime.physics import pmx_data_reader
 except ImportError:
@@ -257,8 +259,22 @@ def from_scene_bake(root, arm=None) -> ir.BakeModel:
     )
 
     rigid_index = {ob: i for i, ob in enumerate(rigid_objects)}
-    rigids = []
+    # 与实时/PMX 导出同口径：默认关掉头发-头发自碰撞（否则静止发梢 1.5~2 Hz 自激）
+    settings = getattr(getattr(bpy.context, "scene", None), "pmx_physics", None)
+    hair_entries = []
     for ob in rigid_objects:
+        mr = ob.mmd_rigid
+        hair_entries.append({
+            "name": mr.name_j or ob.name,
+            "group": int(mr.collision_group_number),
+            "mask": sum(1 << i for i, v in enumerate(mr.collision_group_mask) if not v) & 0xFFFF,
+        })
+    apply_hair_self_collision_policy(
+        hair_entries,
+        hair_self_collision=bool(getattr(settings, "hair_self_collision", False)) if settings is not None else False,
+    )
+    rigids = []
+    for ob, entry in zip(rigid_objects, hair_entries):
         t, r, s = (to_arm @ _to_ancestor(ob, root)).decompose()
         mr, rb = ob.mmd_rigid, ob.rigid_body
         shape = BAKE_SHAPES.get(str(mr.shape), 0)
@@ -269,8 +285,8 @@ def from_scene_bake(root, arm=None) -> ir.BakeModel:
         rigids.append(ir.BakeRigid(
             name=mr.name_j or ob.name,
             bone_index=bone_index.get(mr.bone, -1),
-            collision_group=int(mr.collision_group_number),
-            collision_mask=sum(1 << i for i, v in enumerate(mr.collision_group_mask) if not v),
+            collision_group=int(entry["group"]),
+            collision_mask=int(entry["mask"]) & 0xFFFF,
             shape=shape,
             size=(float(size.x), float(size.y), float(size.z)),
             position=(float(t.x) * k, float(t.z) * k, float(t.y) * k),

@@ -159,6 +159,17 @@ class BulletNative:
             ctypes.c_int,
         ]
         lib.pmx_bullet_set_stabilization.restype = ctypes.c_int
+        if hasattr(lib, "pmx_bullet_set_pullback_strength"):
+            lib.pmx_bullet_set_pullback_strength.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int]
+            lib.pmx_bullet_set_pullback_strength.restype = ctypes.c_int
+        if hasattr(lib, "pmx_bullet_get_locked_joint_error"):
+            lib.pmx_bullet_get_locked_joint_error.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_int),
+            ]
+            lib.pmx_bullet_get_locked_joint_error.restype = ctypes.c_int
         lib.pmx_bullet_add_rigid_bodies.argtypes = [ctypes.c_void_p, ctypes.POINTER(NativeRigidDesc), ctypes.c_int]
         lib.pmx_bullet_add_rigid_bodies.restype = ctypes.c_int
         lib.pmx_bullet_set_body_model_ids.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
@@ -259,6 +270,31 @@ class BulletNative:
             ),
             "set_stabilization",
         )
+
+    def set_pullback_strength(self, strength, damp_velocity=True):
+        """回拉补偿强度：1.0 一步拉到位，越小越"软"（布料摆动保留得多）。"""
+        function = getattr(self.lib, "pmx_bullet_set_pullback_strength", None)
+        if function is None:
+            return False
+        self._check(
+            function(self.handle, float(strength), 1 if damp_velocity else 0),
+            "set_pullback_strength",
+        )
+        return True
+
+    def get_locked_joint_error(self):
+        """返回 (max, mean, count)：锁定关节锚点分离量，用来判断是否散架。"""
+        function = getattr(self.lib, "pmx_bullet_get_locked_joint_error", None)
+        if function is None:
+            return (0.0, 0.0, 0)
+        error_max = ctypes.c_float(0.0)
+        error_mean = ctypes.c_float(0.0)
+        count = ctypes.c_int(0)
+        self._check(
+            function(self.handle, ctypes.byref(error_max), ctypes.byref(error_mean), ctypes.byref(count)),
+            "get_locked_joint_error",
+        )
+        return (float(error_max.value), float(error_mean.value), int(count.value))
 
     def add_model_from_ir(self, ir_model, initial_matrices=None):
         """用统一物理 IR 装配刚体 + 关节 + 非碰撞对（字段与旧路径逐位等价）。

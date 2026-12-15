@@ -9,7 +9,10 @@ IK and append transforms are not written, the sampled pose already contains thei
 import re
 import struct
 
+import bpy
 from mathutils import Matrix, Vector
+
+from ...shared import hair_collision_policy as hair_policy
 
 SHAPES = {"SPHERE": 0, "BOX": 1, "CAPSULE": 2}
 
@@ -64,6 +67,26 @@ class _Out:
         self.b += raw
 
 
+def _hair_self_collision_policy(rigids):
+    """把刚体的 (name, group, mask) 交给共用的头发碰撞策略处理。
+
+    与实时侧 pmx_data_reader 用同一个函数，保证烘焙（导出 PMX 给 mmdbake）和实时
+    的碰撞图完全一致，两者结果才对得上。
+    """
+    settings = getattr(getattr(bpy.context, "scene", None), "pmx_physics", None)
+    enabled = bool(getattr(settings, "hair_self_collision", False)) if settings is not None else False
+    entries = []
+    for ob in rigids:
+        mr = ob.mmd_rigid
+        entries.append({
+            "name": mr.name_j or ob.name,
+            "group": int(mr.collision_group_number),
+            "mask": sum(1 << i for i, v in enumerate(mr.collision_group_mask) if not v) & 0xFFFF,
+        })
+    hair_policy.apply_hair_self_collision_policy(entries, hair_self_collision=enabled)
+    return {id(ob): entry for ob, entry in zip(rigids, entries)}
+
+
 def write_model(root, arm, path):
     """Returns (bones, rigid bodies, joints) written."""
     k = 1.0 / import_scale(root)
@@ -94,6 +117,7 @@ def write_model(root, arm, path):
     # ---- rigid bodies ----
     rigids = sorted(rigid_objects(root), key=_order)
     rid = {ob: i for i, ob in enumerate(rigids)}
+    hair_entries = _hair_self_collision_policy(rigids)
     o.pack("i", len(rigids))
     for ob in rigids:
         t, r, s = (to_arm @ _to_ancestor(ob, root)).decompose()
@@ -102,10 +126,10 @@ def write_model(root, arm, path):
         size = Vector(mr.size) * (sum(s) / 3.0 * k)
         if shape == 1:
             size = size.xzy
+        entry = hair_entries[id(ob)]
         o.text(mr.name_j or ob.name)
         o.text("")
-        o.pack("iBHB", idx.get(mr.bone, -1), mr.collision_group_number,
-               sum(1 << i for i, v in enumerate(mr.collision_group_mask) if not v), shape)
+        o.pack("iBHB", idx.get(mr.bone, -1), int(entry["group"]), int(entry["mask"]) & 0xFFFF, shape)
         o.pack("3f", *size)
         o.pack("3f", *(t.xzy * k))
         o.pack("3f", *(Vector(r.to_euler("YXZ")).xzy * -1.0))

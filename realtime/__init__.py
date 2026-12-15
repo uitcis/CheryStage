@@ -44,17 +44,31 @@ CLASSES = (
 )
 
 
+@bpy.app.handlers.persistent
+def _migrate_settings(*_args):
+    for scene in bpy.data.scenes:
+        try:
+            config.migrate_joint_defaults(scene)
+        except Exception as exc:   # 迁移失败不影响加载
+            print("[mmd_studio] joint defaults migration:", exc)
+    return None
+
+
 def register():
     localization.register()
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.pmx_physics = bpy.props.PointerProperty(type=config.PMXPhysicsSettings)
+    if _migrate_settings not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_migrate_settings)
 
 
 def unregister():
     from .physics import physics_sync
 
     physics_sync.stop()
+    if _migrate_settings in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_migrate_settings)
     if hasattr(bpy.types.Scene, "pmx_physics"):
         del bpy.types.Scene.pmx_physics
     for cls in reversed(CLASSES):

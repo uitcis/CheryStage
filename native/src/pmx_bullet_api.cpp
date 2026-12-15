@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <set>
 #include <vector>
@@ -148,6 +150,8 @@ struct PmxJointRuntime {
     int rigid_a = -1;
     int rigid_b = -1;
     bool locked_translation = false;
+    // 关节角限位最大跨度（rad）：用于区分"几乎刚性"(裙/夹克 ~0.017) 和"大摆幅"(头发 0.35~0.7)。
+    btScalar angular_range = btScalar(0.0);
     btScalar joint_stop_erp = kUnsetConstraintParam;
     btScalar joint_stop_cfm = kUnsetConstraintParam;
     btScalar locked_joint_stop_erp = kUnsetConstraintParam;
@@ -177,10 +181,31 @@ struct PmxWorld {
     bool use_frame_offset = true;
     bool use_locked_joint_pullback = true;
     bool use_resting_body_stabilization = false;
+    // 回拉补偿强度：0 = 关闭。实测 0.15 会让静止的头发一直自激(0.054 m/帧)、裙摆被钉住；
+// 0.40 静止降到 0.012，跟随幅度裙 0.070→0.280。PMX_PULLBACK_STRENGTH 可覆盖。
+    btScalar locked_pullback_strength = btScalar(0.40);
+    // 回拉时是否同时抹掉法向速度（抹太多会让摆动迅速衰减）。
+    bool locked_pullback_damp = true;
+    // 回拉只对"角度几乎刚性"的关节生效；大摆幅关节（头发）回拉会注入能量，导致静止自激。
+    // PMX_PULLBACK_MAX_ANG 覆盖（rad，默认 0.10）。
+    // 实测：过滤掉头发(>0.10)后头发静止抖动 0.0120 -> 0.0318 反而更差，故默认关闭该过滤。
+    btScalar pullback_max_angular_range = btScalar(1e9);
     btScalar joint_stop_erp = kUnsetConstraintParam;
     btScalar joint_stop_cfm = kUnsetConstraintParam;
     btScalar locked_joint_stop_erp = kLockedLinearStopErp;
     btScalar locked_joint_stop_cfm = kLockedLinearStopCfm;
+    // 诊断：设了 PMX_JOINT_ERR_LOG 才逐帧记录锁定关节锚点分离量。
+    std::FILE* joint_err_log = nullptr;
+    // 形状 margin：0 = 用 Bullet 默认(0.04)。PMX_MARGIN 可覆盖，便于按模型尺度调。
+    btScalar collision_margin = btScalar(0.0);
+    // PMX 关节弹簧开关（PMX_NO_SPRING=1 关闭，用于诊断弹簧引起的高频抖动）。
+    bool enable_springs = true;
+    // 弹簧刚度稳定性上限系数：Bullet 的 6DoF 弹簧只要 k > m_eff/dt^2 就会自激不稳，
+    // PMX 头发弹簧 k=10000 而 m_eff/dt^2 只有 ~1000，属于越界 10 倍。
+    // 0 = 不钳制（原行为），1.0 = 严格压到 m_eff/dt^2。PMX_SPRING_CLAMP 覆盖。
+    btScalar spring_stiffness_clamp = btScalar(0.0);
+    btScalar last_timestep = btScalar(1.0 / 60.0);
+    int spring_clamped_count = 0;
 
     PmxWorld()
     {
@@ -188,6 +213,28 @@ struct PmxWorld {
         broadphase = std::make_unique<btDbvtBroadphase>();
         solver = std::make_unique<btSequentialImpulseConstraintSolver>();
         rebuild_dynamics_world(btVector3(0.0f, -9.8f, 0.0f));
+        // 调参用环境变量（不设则用默认值），避免为每次实验重新编译。
+        if (const char* strength = std::getenv("PMX_PULLBACK_STRENGTH")) {
+            locked_pullback_strength = btScalar(std::atof(strength));
+        }
+        if (const char* damping = std::getenv("PMX_PULLBACK_DAMP")) {
+            locked_pullback_damp = std::atoi(damping) != 0;
+        }
+        if (const char* max_ang = std::getenv("PMX_PULLBACK_MAX_ANG")) {
+            pullback_max_angular_range = btScalar(std::atof(max_ang));
+        }
+        if (const char* error_log = std::getenv("PMX_JOINT_ERR_LOG")) {
+            joint_err_log = std::fopen(error_log, "w");
+        }
+        if (const char* margin = std::getenv("PMX_MARGIN")) {
+            collision_margin = btScalar(std::atof(margin));
+        }
+        if (const char* no_spring = std::getenv("PMX_NO_SPRING")) {
+            enable_springs = std::atoi(no_spring) == 0;
+        }
+        if (const char* clamp = std::getenv("PMX_SPRING_CLAMP")) {
+            spring_stiffness_clamp = btScalar(std::atof(clamp));
+        }
     }
 
     // 建/重建世界：线程数 >1 时用岛级并行求解 + 按对并行的窄相子类，否则保持原版单线程世界。
@@ -289,6 +336,11 @@ btCollisionShape* make_shape(PmxWorld& world, const PmxBtRigidDesc& desc)
         default:
             shape = std::make_unique<btSphereShape>(desc.size[0]);
             break;
+    }
+    // Bullet 默认 margin 是 0.04 绝对单位：角色按米建模时等于 4 cm 的重叠厚度，
+    // 布料/头发会一直卡在身体里被接触推着抖。球体把 margin 当半径用，不参与。
+    if (world.collision_margin > btScalar(0.0) && desc.shape != PMX_BT_SHAPE_SPHERE) {
+        shape->setMargin(world.collision_margin);
     }
     btCollisionShape* raw = shape.get();
     world.shapes.push_back(std::move(shape));
@@ -641,10 +693,18 @@ void pullback_locked_joints(PmxWorld& world)
 {
     constexpr int kIterations = 2;
     constexpr btScalar kMaxError2 = btScalar(4.0);
+    const btScalar strength = btMin(btMax(world.locked_pullback_strength, btScalar(0.0)), btScalar(1.0));
+    if (strength <= btScalar(0.0)) {
+        return;
+    }
 
     for (int iteration = 0; iteration < kIterations; ++iteration) {
         for (const PmxJointRuntime& runtime : world.joint_runtimes) {
             if (!runtime.locked_translation || !runtime.constraint) {
+                continue;
+            }
+            if (world.pullback_max_angular_range < btScalar(1e8) &&
+                runtime.angular_range > world.pullback_max_angular_range) {
                 continue;
             }
             if (runtime.rigid_a < 0 || runtime.rigid_b < 0 ||
@@ -663,23 +723,59 @@ void pullback_locked_joints(PmxWorld& world)
                 continue;
             }
 
-            const btVector3 correction = error * kLockedJointCorrectionFactor;
+            const btVector3 correction = error * strength;
 
             if (is_dynamic_mode(world.body_modes[runtime.rigid_b])) {
                 btTransform transform = body_b.getWorldTransform();
                 transform.setOrigin(transform.getOrigin() + correction);
                 set_body_transform(body_b, transform);
-                damp_correction_velocity(body_b, correction);
+                if (world.locked_pullback_damp) {
+                    damp_correction_velocity(body_b, correction);
+                }
                 body_b.activate(true);
             }
             else if (is_dynamic_mode(world.body_modes[runtime.rigid_a])) {
                 btTransform transform = body_a.getWorldTransform();
                 transform.setOrigin(transform.getOrigin() - correction);
                 set_body_transform(body_a, transform);
-                damp_correction_velocity(body_a, -correction);
+                if (world.locked_pullback_damp) {
+                    damp_correction_velocity(body_a, -correction);
+                }
                 body_a.activate(true);
             }
         }
+    }
+}
+
+// 统计锁定关节锚点分离量：判断“散架”到底有多严重，用于决定回拉强度。
+void measure_locked_joint_error(const PmxWorld& world, btScalar& out_max, btScalar& out_mean, int& out_count)
+{
+    out_max = btScalar(0.0);
+    out_mean = btScalar(0.0);
+    out_count = 0;
+    btScalar sum = btScalar(0.0);
+    for (const PmxJointRuntime& runtime : world.joint_runtimes) {
+        if (!runtime.locked_translation || !runtime.constraint) {
+            continue;
+        }
+        if (runtime.rigid_a < 0 || runtime.rigid_b < 0 ||
+            runtime.rigid_a >= static_cast<int>(world.bodies.size()) ||
+            runtime.rigid_b >= static_cast<int>(world.bodies.size())) {
+            continue;
+        }
+        const btRigidBody& body_a = *world.bodies[runtime.rigid_a];
+        const btRigidBody& body_b = *world.bodies[runtime.rigid_b];
+        const btTransform anchor_a = body_a.getWorldTransform() * runtime.constraint->getFrameOffsetA();
+        const btTransform anchor_b = body_b.getWorldTransform() * runtime.constraint->getFrameOffsetB();
+        const btScalar error = (anchor_a.getOrigin() - anchor_b.getOrigin()).length();
+        sum += error;
+        if (error > out_max) {
+            out_max = error;
+        }
+        ++out_count;
+    }
+    if (out_count > 0) {
+        out_mean = sum / btScalar(out_count);
     }
 }
 
@@ -826,6 +922,83 @@ int pmx_bullet_set_stabilization(
     PmxWorld& world = *static_cast<PmxWorld*>(world_ptr);
     world.use_locked_joint_pullback = locked_joint_pullback != 0;
     world.use_resting_body_stabilization = resting_body_stabilization != 0;
+    return 1;
+}
+
+int pmx_bullet_set_pullback_strength(void* world_ptr, float strength, int damp_velocity)
+{
+    if (!world_ptr) {
+        return 0;
+    }
+    PmxWorld& world = *static_cast<PmxWorld*>(world_ptr);
+    world.locked_pullback_strength = btMin(btMax(btScalar(strength), btScalar(0.0)), btScalar(1.0));
+    world.locked_pullback_damp = damp_velocity != 0;
+    return 1;
+}
+
+int pmx_bullet_debug_worst_joints(void* world_ptr, int* out, int max_records)
+{
+    // 每条记录 5 个 int：joint 序号 / rigid_a / rigid_b / mode_a / mode_b，按锚点误差降序
+    if (!world_ptr || !out || max_records <= 0) {
+        return 0;
+    }
+    PmxWorld& world = *static_cast<PmxWorld*>(world_ptr);
+    struct Entry { btScalar error; int joint; int a; int b; int mode_a; int mode_b; };
+    std::vector<Entry> entries;
+    entries.reserve(world.joint_runtimes.size());
+    for (size_t i = 0; i < world.joint_runtimes.size(); ++i) {
+        const PmxJointRuntime& runtime = world.joint_runtimes[i];
+        if (!runtime.locked_translation || !runtime.constraint) {
+            continue;
+        }
+        if (runtime.rigid_a < 0 || runtime.rigid_b < 0) {
+            continue;
+        }
+        const btRigidBody& body_a = *world.bodies[runtime.rigid_a];
+        const btRigidBody& body_b = *world.bodies[runtime.rigid_b];
+        const btTransform anchor_a = body_a.getWorldTransform() * runtime.constraint->getFrameOffsetA();
+        const btTransform anchor_b = body_b.getWorldTransform() * runtime.constraint->getFrameOffsetB();
+        Entry entry;
+        entry.error = (anchor_a.getOrigin() - anchor_b.getOrigin()).length();
+        entry.joint = static_cast<int>(i);
+        entry.a = runtime.rigid_a;
+        entry.b = runtime.rigid_b;
+        entry.mode_a = world.body_modes[runtime.rigid_a];
+        entry.mode_b = world.body_modes[runtime.rigid_b];
+        entries.push_back(entry);
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry& l, const Entry& r) { return l.error > r.error; });
+    const int count = std::min(static_cast<int>(entries.size()), max_records);
+    for (int i = 0; i < count; ++i) {
+        out[i * 5 + 0] = entries[i].joint;
+        out[i * 5 + 1] = entries[i].a;
+        out[i * 5 + 2] = entries[i].b;
+        out[i * 5 + 3] = entries[i].mode_a;
+        out[i * 5 + 4] = entries[i].mode_b;
+    }
+    return count;
+}
+
+int pmx_bullet_get_locked_joint_error(void* world_ptr, float* out_max, float* out_mean, int* out_count)
+{
+    if (!world_ptr) {
+        return 0;
+    }
+    const PmxWorld& world = *static_cast<const PmxWorld*>(world_ptr);
+    btScalar error_max = btScalar(0.0);
+    btScalar error_mean = btScalar(0.0);
+    int count = 0;
+    measure_locked_joint_error(world, error_max, error_mean, count);
+    if (out_max) {
+        *out_max = static_cast<float>(error_max);
+    }
+    if (out_mean) {
+        *out_mean = static_cast<float>(error_mean);
+    }
+    if (out_count) {
+        *out_count = count;
+    }
     return 1;
 }
 
@@ -1024,6 +1197,10 @@ int pmx_bullet_add_joints(void* world_ptr, const PmxBtJointDesc* joints, int cou
         runtime.rigid_a = desc.rigid_a;
         runtime.rigid_b = desc.rigid_b;
         runtime.locked_translation = locked_translation;
+        runtime.angular_range = btScalar(std::fmax(
+            std::fmax(std::fabs(double(desc.angular_upper[0]) - double(desc.angular_lower[0])),
+                      std::fabs(double(desc.angular_upper[1]) - double(desc.angular_lower[1]))),
+            std::fabs(double(desc.angular_upper[2]) - double(desc.angular_lower[2]))));
         runtime.joint_stop_erp = desc.joint_stop_erp;
         runtime.joint_stop_cfm = desc.joint_stop_cfm;
         runtime.locked_joint_stop_erp = desc.locked_joint_stop_erp;
@@ -1037,16 +1214,46 @@ int pmx_bullet_add_joints(void* world_ptr, const PmxBtJointDesc* joints, int cou
         constraint->setAngularUpperLimit(to_vec3(desc.angular_upper));
         apply_joint_quality(world, runtime, *constraint);
 
+        // 弹簧刚度稳定性钳制：k 超过 m_eff/dt^2 时 Bullet 的 6DoF 弹簧会自激，
+        // 静止时表现为布料/头发高频抖动。系数由 PMX_SPRING_CLAMP 控制（0=原行为）。
+        const btScalar dt = world.last_timestep > btScalar(1e-5) ? world.last_timestep : btScalar(1.0 / 60.0);
+        const btScalar dt2 = dt * dt;
+        const btVector3 inertia_a = body_a.getInvInertiaDiagLocal();
+        const btVector3 inertia_b = body_b.getInvInertiaDiagLocal();
         for (int axis = 0; axis < 3; ++axis) {
-            if (desc.spring_linear[axis] > 0.0f) {
+            if (world.enable_springs && desc.spring_linear[axis] > 0.0f) {
+                btScalar stiffness = desc.spring_linear[axis];
+                if (world.spring_stiffness_clamp > btScalar(0.0)) {
+                    const btScalar inv_mass_sum = body_a.getInvMass() + body_b.getInvMass();
+                    if (inv_mass_sum > btScalar(1e-9)) {
+                        const btScalar eff_mass = btScalar(1) / inv_mass_sum;
+                        const btScalar limit = world.spring_stiffness_clamp * eff_mass / dt2;
+                        if (stiffness > limit) {
+                            stiffness = limit;
+                            ++world.spring_clamped_count;
+                        }
+                    }
+                }
                 constraint->enableSpring(axis, true);
-                constraint->setStiffness(axis, desc.spring_linear[axis]);
+                constraint->setStiffness(axis, stiffness);
                 constraint->setDamping(axis, desc.spring_linear_damping[axis]);
             }
-            if (desc.spring_angular[axis] > 0.0f) {
+            if (world.enable_springs && desc.spring_angular[axis] > 0.0f) {
                 const int angular_axis = axis + 3;
+                btScalar stiffness = desc.spring_angular[axis];
+                if (world.spring_stiffness_clamp > btScalar(0.0)) {
+                    const btScalar inv_inertia_sum = inertia_a[axis] + inertia_b[axis];
+                    if (inv_inertia_sum > btScalar(1e-9)) {
+                        const btScalar eff_inertia = btScalar(1) / inv_inertia_sum;
+                        const btScalar limit = world.spring_stiffness_clamp * eff_inertia / dt2;
+                        if (stiffness > limit) {
+                            stiffness = limit;
+                            ++world.spring_clamped_count;
+                        }
+                    }
+                }
                 constraint->enableSpring(angular_axis, true);
-                constraint->setStiffness(angular_axis, desc.spring_angular[axis]);
+                constraint->setStiffness(angular_axis, stiffness);
                 constraint->setDamping(angular_axis, desc.spring_angular_damping[axis]);
             }
         }
@@ -1057,6 +1264,15 @@ int pmx_bullet_add_joints(void* world_ptr, const PmxBtJointDesc* joints, int cou
         runtime.constraint = constraint.get();
         world.joint_runtimes.push_back(runtime);
         world.constraints.push_back(std::move(constraint));
+    }
+    if (world.joint_err_log != nullptr) {
+        btScalar error_max = btScalar(0.0);
+        btScalar error_mean = btScalar(0.0);
+        int count = 0;
+        measure_locked_joint_error(world, error_max, error_mean, count);
+        std::fprintf(world.joint_err_log, "#create max=%.6f mean=%.6f n=%d\n",
+                     static_cast<double>(error_max), static_cast<double>(error_mean), count);
+        std::fflush(world.joint_err_log);
     }
     return 1;
 }
@@ -1217,6 +1433,7 @@ int pmx_bullet_step(void* world_ptr, float fixed_timestep, int max_substeps)
     }
 
     PmxWorld& world = *static_cast<PmxWorld*>(world_ptr);
+    world.last_timestep = btScalar(fixed_timestep);
 #if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
 #define PMX_STAGE(name) pmx_stage(name)
 #else
@@ -1253,6 +1470,15 @@ int pmx_bullet_step(void* world_ptr, float fixed_timestep, int max_substeps)
         std::abort();
     }
 #endif
+    if (world.joint_err_log != nullptr) {
+        btScalar error_max = btScalar(0.0);
+        btScalar error_mean = btScalar(0.0);
+        int count = 0;
+        measure_locked_joint_error(world, error_max, error_mean, count);
+        std::fprintf(world.joint_err_log, "%.6f %.6f %d\n",
+                     static_cast<double>(error_max), static_cast<double>(error_mean), count);
+        std::fflush(world.joint_err_log);
+    }
     return 1;
 }
 

@@ -105,6 +105,19 @@ PMX_BULLET_API int pmx_bullet_set_stabilization(
     void* world,
     int locked_joint_pullback,
     int resting_body_stabilization);
+// 回拉补偿强度 (0..1) 与是否抹掉法向速度；用于在不散架的前提下让布料保持摆动。
+PMX_BULLET_API int pmx_bullet_set_pullback_strength(
+    void* world,
+    float strength,
+    int damp_velocity);
+// 当前锁定关节锚点分离量统计：max / mean / count（诊断用）。
+PMX_BULLET_API int pmx_bullet_get_locked_joint_error(
+    void* world,
+    float* out_max,
+    float* out_mean,
+    int* out_count);
+// 误差最大的锁定关节（每条 5 个 int：joint / rigid_a / rigid_b / mode_a / mode_b）。
+PMX_BULLET_API int pmx_bullet_debug_worst_joints(void* world, int* out, int max_records);
 PMX_BULLET_API int pmx_bullet_add_rigid_bodies(void* world, const PmxBtRigidDesc* bodies, int count);
 PMX_BULLET_API int pmx_bullet_set_body_model_ids(void* world, int start_body, int count, int model_index);
 PMX_BULLET_API int pmx_bullet_set_disabled_model_pairs(void* world, const PmxBtModelPair* pairs, int count);

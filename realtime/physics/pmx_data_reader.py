@@ -1,5 +1,6 @@
 from mathutils import Vector
 
+from ...shared import hair_collision_policy as hair_policy
 from .. import config as addon_config
 from .types import (
     MODE_DYNAMIC,
@@ -118,6 +119,35 @@ def _context_settings(context_or_object):
     if scene is None:
         return None
     return getattr(scene, "pmx_physics", None)
+
+
+HAIR_NAME_HINTS = ("发", "髮", "hair", "Hair", "HAIR", "髪", "かみ")
+
+
+def _apply_hair_self_collision_policy(rigid_bodies, settings):
+    """默认关掉"头发与头发"之间的碰撞，保留头发-身体碰撞。
+
+    实测（涅缇娅_泛用式，451 刚体）：头发链彼此的碰撞形状在 Bullet 默认 0.04 margin 下
+    持续互相穿透，求解器每步都在推挤，静止时发梢出现 1.5~2 Hz、振幅 7~9 cm 的自激摆动
+    （0.0122 m/帧）。只把头发-头发关掉后降到 0.0004 m/帧，跟随幅度和裙子完全不变。
+    需要自碰撞时把 scene.pmx_physics.hair_self_collision 打开即可。
+    """
+    enabled = bool(getattr(settings, "hair_self_collision", False)) if settings is not None else False
+    entries = [
+        {
+            "name": rigid.name,
+            "group": int(rigid.collision_group_number),
+            "mask": int(rigid.no_collision_mask) & 0xFFFF,
+        }
+        for rigid in rigid_bodies
+    ]
+    changed, hair_group = hair_policy.apply_hair_self_collision_policy(entries, hair_self_collision=enabled)
+    if not changed:
+        return 0
+    for rigid, entry in zip(rigid_bodies, entries):
+        rigid.collision_group_number = int(entry["group"])
+        rigid.no_collision_mask = int(entry["mask"]) & 0xFFFF
+    return changed
 
 
 def _normalize_name(value):
@@ -555,6 +585,7 @@ def read_model(context_or_object, root=None, *, include_pairs=True,
         parent_chain_corrections = _apply_dynamic_parent_chain_correction(rigid_bodies, joints, armature, settings)
     else:
         parent_chain_corrections = 0
+    hair_self_collision_disabled = _apply_hair_self_collision_policy(rigid_bodies, settings)
     if include_pairs:
         non_collision_pairs = _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index)
     else:
@@ -584,6 +615,7 @@ def read_model(context_or_object, root=None, *, include_pairs=True,
     )
     setattr(model, "zone_rules", matched_rules)
     setattr(model, "parent_chain_corrections", parent_chain_corrections)
+    setattr(model, "hair_self_collision_disabled", hair_self_collision_disabled)
     return model
 
 

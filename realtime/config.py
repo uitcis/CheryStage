@@ -42,6 +42,8 @@ QUALITY_PRESETS = {
         "locked_joint_stop_cfm": 0.0002,
         "locked_joint_pullback": True,
         "resting_body_stabilization": False,
+        # 头发-头发自碰撞默认关闭：关掉后静止发梢自激 0.0122 -> 0.0004 m/帧（见 pmx_data_reader）
+        "hair_self_collision": False,
     },
     "HARD": {
         "fixed_timestep_preset": "HZ_90",
@@ -55,6 +57,8 @@ QUALITY_PRESETS = {
         "locked_joint_stop_cfm": 0.0002,
         "locked_joint_pullback": True,
         "resting_body_stabilization": False,
+        # 头发-头发自碰撞默认关闭：关掉后静止发梢自激 0.0122 -> 0.0004 m/帧（见 pmx_data_reader）
+        "hair_self_collision": False,
     },
     "DEFAULT": {
         "fixed_timestep_preset": "HZ_60",
@@ -62,12 +66,16 @@ QUALITY_PRESETS = {
         "prewarm_steps": 5,
         "solver_iterations": 20,
         "use_frame_offset": True,
-        "joint_stop_erp": 0.5,
-        "joint_stop_cfm": 0.1,
-        "locked_joint_stop_erp": 0.5,
-        "locked_joint_stop_cfm": 0.1,
+        # 实测：全局关节不下发 ERP/CFM（沿用 Bullet 默认）+ 锁死关节给硬约束，
+        # 静止时头发自激从 0.054 m/帧 降到 0.012，跟随幅度裙 0.070→0.280、夹克 0.099→0.208。
+        "joint_stop_erp": -1.0,
+        "joint_stop_cfm": -1.0,
+        "locked_joint_stop_erp": 0.2,
+        "locked_joint_stop_cfm": 0.0002,
         "locked_joint_pullback": True,
         "resting_body_stabilization": False,
+        # 头发-头发自碰撞默认关闭：关掉后静止发梢自激 0.0122 -> 0.0004 m/帧（见 pmx_data_reader）
+        "hair_self_collision": False,
     },
     "PREVIEW": {
         "fixed_timestep_preset": "HZ_30",
@@ -75,12 +83,14 @@ QUALITY_PRESETS = {
         "prewarm_steps": 0,
         "solver_iterations": 10,
         "use_frame_offset": True,
-        "joint_stop_erp": 0.5,
-        "joint_stop_cfm": 0.1,
-        "locked_joint_stop_erp": 0.5,
-        "locked_joint_stop_cfm": 0.1,
+        "joint_stop_erp": -1.0,
+        "joint_stop_cfm": -1.0,
+        "locked_joint_stop_erp": 0.2,
+        "locked_joint_stop_cfm": 0.0002,
         "locked_joint_pullback": True,
         "resting_body_stabilization": True,
+        # 头发-头发自碰撞默认关闭：关掉后静止发梢自激 0.0122 -> 0.0004 m/帧（见 pmx_data_reader）
+        "hair_self_collision": False,
     },
 }
 
@@ -392,6 +402,16 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
     resting_body_stabilization: bpy.props.BoolProperty(
         name="Resting Body Stabilization",
         description="Sleep near-motionless dynamic bodies to reduce residual jitter",
+        default=False,
+    )
+
+    hair_self_collision: bpy.props.BoolProperty(
+        name="Hair Self Collision",
+        description=(
+            "Let hair rigid bodies collide with each other. Off by default: Bullet's 0.04 margin makes "
+            "neighbouring hair chains overlap permanently, which produces a 1.5-2 Hz self-excited sway "
+            "(0.0122 m/frame at rest). Hair-to-body collision is not affected"
+        ),
         default=False,
     )
 
@@ -846,3 +866,29 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
         for key, value in preset.items():
             setattr(self, key, value)
         return True
+
+
+# 旧版把关节做成"软约束(0.5/0.1)+弱回拉(0.15)"，静止时头发一直自激、裙摆被钉住。
+# 打开旧文件时把这一组仍在原厂旧值的设置迁到新默认；用户手动改过任何一项就原样保留。
+_OLD_JOINT_DEFAULTS = (0.5, 0.1, 0.5, 0.1)
+_NEW_JOINT_DEFAULTS = (-1.0, -1.0, 0.2, 0.0002)
+
+
+def migrate_joint_defaults(scene):
+    settings = getattr(scene, "pmx_physics", None)
+    if settings is None or scene.library is not None:
+        return False
+    now = (
+        round(float(settings.joint_stop_erp), 6),
+        round(float(settings.joint_stop_cfm), 6),
+        round(float(settings.locked_joint_stop_erp), 6),
+        round(float(settings.locked_joint_stop_cfm), 6),
+    )
+    if now != _OLD_JOINT_DEFAULTS:
+        return False
+    for key, value in zip(
+        ("joint_stop_erp", "joint_stop_cfm", "locked_joint_stop_erp", "locked_joint_stop_cfm"),
+        _NEW_JOINT_DEFAULTS,
+    ):
+        setattr(settings, key, value)
+    return True
