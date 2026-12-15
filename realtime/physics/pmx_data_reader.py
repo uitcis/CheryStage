@@ -376,61 +376,96 @@ def _read_joint(root, armature, obj, index, object_to_rigid_index, rigid_by_obje
 
 
 def _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index, distance_scale=1.5):
-    groups = [[] for _ in range(16)]
-    for rigid in rigid_bodies:
-        group = max(0, min(15, int(rigid.collision_group_number)))
-        groups[group].append(rigid)
+    """按「同组掩码 + 包围盒距离」求需要互不碰撞的刚体对。
 
-    # 内层每个候选对都要用到「刚体中心」和「包围盒半径」，而 _rigid_range 走 bpy RNA
-    # （obj.bound_box），是整个 read_model 的最大热点。这两个值对同一个刚体恒定不变，
-    # 预先取一次即可。中心改存成纯浮点三元组：内层既不再触碰 bpy，也不再分配 mathutils
-    # 对象，距离改用平方比较（阈值同样取平方），省掉每次开方。
-    center = {}
-    radius = {}
+    两个判定与原始实现完全一致：
+      1. 关节两端：只要任一枚举方向被掩码放行，就强制互不碰撞（与距离无关）；
+      2. 其余对：``|ca-cb| < distance_scale*(ra+rb)*0.5`` 时互不碰撞。
+    逐对判定在刚体数较多时走 numpy 批量计算；numpy 不可用或规模很小则退回纯 Python。
+    """
+    count = len(rigid_bodies)
+    order = []          # 位置 -> rigid.index
+    centers = []        # (x, y, z) 纯浮点
+    radii = []
+    masks = []
+    groups_of = []
     for rigid in rigid_bodies:
         pos = rigid.local_matrix.to_translation()
-        center[rigid.index] = (pos.x, pos.y, pos.z)
-        radius[rigid.index] = _rigid_range(rigid.obj)
+        order.append(rigid.index)
+        centers.append((pos.x, pos.y, pos.z))
+        radii.append(_rigid_range(rigid.obj))
+        masks.append(int(rigid.no_collision_mask) & 0xFFFF)
+        groups_of.append(max(0, min(15, int(rigid.collision_group_number))))
+    position_of = {index: slot for slot, index in enumerate(order)}
 
     pairs = set()
-    joint_by_pair = {}
+
+    def allows_slots(sa, sb):
+        return ((masks[sa] >> groups_of[sb]) & 1) or ((masks[sb] >> groups_of[sa]) & 1)
+
+    # 关节对：与距离无关，只看会不会被枚举到
     for joint in joints:
         a = joint.rigid_a_index
         b = joint.rigid_b_index
-        joint_by_pair[(a, b) if a < b else (b, a)] = joint
+        if a == b:
+            continue
+        sa = position_of.get(a)
+        sb = position_of.get(b)
+        if sa is None or sb is None:
+            continue
+        lo, hi = (a, b) if a < b else (b, a)
+        if (lo, hi) in pairs:
+            continue
+        if allows_slots(sa, sb):
+            joint.disable_collisions = True
+            pairs.add((lo, hi))
+
+    if count < 2:
+        return sorted(pairs)
+
+    np = None
+    if count > 48:
+        try:
+            import numpy as _np
+            np = _np
+        except Exception:
+            np = None
+
+    if np is not None and count <= 1200:
+        c = np.asarray(centers, dtype=np.float64)
+        r = np.asarray(radii, dtype=np.float64)
+        m = np.asarray(masks, dtype=np.int64)
+        g = np.asarray(groups_of, dtype=np.int64)
+        allowed = ((m[:, None] >> g[None, :]) & 1).astype(bool) | ((m[None, :] >> g[:, None]) & 1).astype(bool)
+        delta = c[:, None, :] - c[None, :, :]
+        dist2 = np.einsum("ijk,ijk->ij", delta, delta)
+        thresh = distance_scale * (r[:, None] + r[None, :]) * 0.5
+        hit = allowed & (dist2 < thresh * thresh)
+        rows, cols = np.triu_indices(count, 1)
+        chosen = hit[rows, cols]
+        for sa, sb in zip(rows[chosen].tolist(), cols[chosen].tolist()):
+            ia = order[sa]
+            ib = order[sb]
+            pairs.add((ia, ib) if ia < ib else (ib, ia))
+        return sorted(pairs)
 
     add = pairs.add
-    get_joint = joint_by_pair.get
-    for rigid_a in rigid_bodies:
-        mask = int(rigid_a.no_collision_mask) & 0xFFFF
-        if not mask:
-            continue
-        index_a = rigid_a.index
-        ax, ay, az = center[index_a]
-        radius_a = radius[index_a]
-        while mask:
-            bit = mask & -mask
-            mask ^= bit
-            for rigid_b in groups[bit.bit_length() - 1]:
-                index_b = rigid_b.index
-                if index_a == index_b:
-                    continue
-                pair = (index_a, index_b) if index_a < index_b else (index_b, index_a)
-                if pair in pairs:
-                    continue
-                joint = get_joint(pair)
-                if joint is not None:
-                    joint.disable_collisions = True
-                    add(pair)
-                    continue
-                bx, by, bz = center[index_b]
-                dx = ax - bx
-                dy = ay - by
-                dz = az - bz
-                distance2 = dx * dx + dy * dy + dz * dz
-                max_distance = distance_scale * (radius_a + radius[index_b]) * 0.5
-                if distance2 < max_distance * max_distance:
-                    add(pair)
+    for sa in range(count):
+        ax, ay, az = centers[sa]
+        radius_a = radii[sa]
+        for sb in range(sa + 1, count):
+            if not allows_slots(sa, sb):
+                continue
+            bx, by, bz = centers[sb]
+            dx = ax - bx
+            dy = ay - by
+            dz = az - bz
+            distance2 = dx * dx + dy * dy + dz * dz
+            max_distance = distance_scale * (radius_a + radii[sb]) * 0.5
+            if distance2 < max_distance * max_distance:
+                ia = order[sa]
+                ib = order[sb]
+                add((ia, ib) if ia < ib else (ib, ia))
 
     return sorted(pairs)
 

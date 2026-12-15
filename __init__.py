@@ -14,7 +14,7 @@
 bl_info = {
     "name": "MMD Studio",
     "author": "克里斯提亚娜 (MikuMikuPhysics), Chery (CheryStage)",
-    "version": (1, 0, 12),
+    "version": (1, 0, 13),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > MMD Studio",
     "description": "MMD 物理：一个实时、一个烘焙",
