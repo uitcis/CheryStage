@@ -383,45 +383,54 @@ def _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index, dist
 
     # 内层每个候选对都要用到「刚体中心」和「包围盒半径」，而 _rigid_range 走 bpy RNA
     # （obj.bound_box），是整个 read_model 的最大热点。这两个值对同一个刚体恒定不变，
-    # 预先取一次即可；算术表达式的运算顺序保持原样，结果与逐次调用完全一致。
+    # 预先取一次即可。中心改存成纯浮点三元组：内层既不再触碰 bpy，也不再分配 mathutils
+    # 对象，距离改用平方比较（阈值同样取平方），省掉每次开方。
     center = {}
     radius = {}
     for rigid in rigid_bodies:
-        center[rigid.index] = rigid.local_matrix.to_translation()
+        pos = rigid.local_matrix.to_translation()
+        center[rigid.index] = (pos.x, pos.y, pos.z)
         radius[rigid.index] = _rigid_range(rigid.obj)
 
     pairs = set()
     joint_by_pair = {}
     for joint in joints:
-        pair = tuple(sorted((joint.rigid_a_index, joint.rigid_b_index)))
-        joint_by_pair[pair] = joint
+        a = joint.rigid_a_index
+        b = joint.rigid_b_index
+        joint_by_pair[(a, b) if a < b else (b, a)] = joint
 
+    add = pairs.add
+    get_joint = joint_by_pair.get
     for rigid_a in rigid_bodies:
         mask = int(rigid_a.no_collision_mask) & 0xFFFF
         if not mask:
             continue
         index_a = rigid_a.index
-        center_a = center[index_a]
+        ax, ay, az = center[index_a]
         radius_a = radius[index_a]
         while mask:
             bit = mask & -mask
-            group_index = bit.bit_length() - 1
             mask ^= bit
-            for rigid_b in groups[group_index]:
-                if index_a == rigid_b.index:
+            for rigid_b in groups[bit.bit_length() - 1]:
+                index_b = rigid_b.index
+                if index_a == index_b:
                     continue
-                pair = tuple(sorted((index_a, rigid_b.index)))
+                pair = (index_a, index_b) if index_a < index_b else (index_b, index_a)
                 if pair in pairs:
                     continue
-                joint = joint_by_pair.get(pair)
+                joint = get_joint(pair)
                 if joint is not None:
                     joint.disable_collisions = True
-                    pairs.add(pair)
+                    add(pair)
                     continue
-                distance = (center_a - center[rigid_b.index]).length
-                max_distance = distance_scale * (radius_a + radius[rigid_b.index]) * 0.5
-                if distance < max_distance:
-                    pairs.add(pair)
+                bx, by, bz = center[index_b]
+                dx = ax - bx
+                dy = ay - by
+                dz = az - bz
+                distance2 = dx * dx + dy * dy + dz * dz
+                max_distance = distance_scale * (radius_a + radius[index_b]) * 0.5
+                if distance2 < max_distance * max_distance:
+                    add(pair)
 
     return sorted(pairs)
 
