@@ -541,6 +541,11 @@ class TimerController:
                 return max(0.001, fixed_step * 0.5)
             if self._sync_changed_scene_frame(fixed_step):
                 return max(0.001, fixed_step * 0.5)
+            if is_animation_playing:
+                # 播放时逐帧步进由 _sync_changed_scene_frame 完成（与时间轴/烘焙一致）；
+                # 不再按墙钟累积步进，避免帧推进与实时累积双重步进
+                self.accumulator = 0.0
+                return max(0.001, fixed_step * 0.5)
             interaction_kind = "NONE"
             if not is_animation_playing:
                 if self._scene_dirty or self._held_interaction_pose_bones:
@@ -1033,9 +1038,7 @@ class TimerController:
 
         frame_delta = frame - self.last_frame
         self.world.flush_depsgraph()
-        if _is_animation_playing():
-            self.world.reset_to_current_pose()
-        elif frame_delta <= 0:
+        if frame_delta <= 0:
             self.world.reset_to_current_pose()
         else:
             if frame_delta > 1:
@@ -1077,18 +1080,25 @@ class TimerController:
             _clear_current_controller(self)
 
 
-class TimelineController:
+class TimelineController(TimerController):
+    """时间轴/播放驱动的控制器，并保留非播放时的骨骼交互响应。
+
+    播放时由 frame_change_post 每帧步进（与烘焙一致的逐帧推进）；
+    非播放时继承 TimerController 的 tick：depsgraph 更新（拖拽/旋转骨骼）
+    会触发交互响应，让头发/裙子实时跟随被转动的骨骼。
+    """
+
     def __init__(self, world, settings, scene):
-        self.world = world
-        self.settings = settings
-        self.scene = scene
-        self.running = True
-        self.stopped = False
-        self.last_frame = int(scene.frame_current)
+        super().__init__(world, settings, scene)
         self.handler = self.frame_change
-        self._internal_frame_set = False
-        self._was_animation_playing = _is_animation_playing()
-        self.rigidbody_world, self.previous_rigidbody_enabled = _disable_blender_rigidbody_world(scene)
+
+    def tick(self):
+        if not self.running:
+            return None
+        if _is_animation_playing():
+            # 播放时物理由 frame_change 驱动，tick 只维持定时心跳
+            return max(0.001, _fixed_timestep(self.settings) * 0.5)
+        return super().tick()
 
     def frame_change(self, scene, depsgraph=None):
         if not self.running:
@@ -1142,18 +1152,13 @@ class TimelineController:
     def stop(self, restore_initial=False):
         if self.stopped:
             return
-        self.running = False
-        self.stopped = True
-        handlers = bpy.app.handlers.frame_change_post
-        if self.handler in handlers:
-            handlers.remove(self.handler)
         try:
-            self.world.destroy(restore_initial=restore_initial)
-        finally:
-            _restore_blender_rigidbody_world(self.rigidbody_world, self.previous_rigidbody_enabled)
-            _reattach_mmd_display_objects(getattr(self, "detached_display_objects", None))
-            _unregister_controller(self)
-            _clear_current_controller(self)
+            handlers = bpy.app.handlers.frame_change_post
+            if self.handler in handlers:
+                handlers.remove(self.handler)
+        except Exception:
+            pass
+        super().stop(restore_initial=restore_initial)
 
 
 def _make_controller(context, settings, world):
@@ -1165,6 +1170,8 @@ def _make_controller(context, settings, world):
         controller.detached_display_objects = detached
         _register_controller(controller)
         bpy.app.handlers.frame_change_post.append(controller.handler)
+        # 非播放时的骨骼交互响应（tick 继承自 TimerController）
+        bpy.app.timers.register(controller.timer_callback, first_interval=0.0)
         return controller
 
     controller = TimerController(world, settings, context.scene)
