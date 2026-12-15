@@ -1081,6 +1081,7 @@ class TimelineController:
     def __init__(self, world, settings, scene):
         self.world = world
         self.settings = settings
+        self.scene = scene
         self.running = True
         self.stopped = False
         self.last_frame = int(scene.frame_current)
@@ -1108,8 +1109,7 @@ class TimelineController:
             if frame == self.last_frame:
                 return
             if frame < self.last_frame:
-                self.world.reset_to_current_pose()
-                self.last_frame = frame
+                self._rewind(frame)
                 return
 
             self.world.configure_apply_options(_realtime_apply_options(self.settings))
@@ -1128,6 +1128,16 @@ class TimelineController:
             self.settings.status = str(exc)
             self.settings.is_running = False
             self.stop()
+
+    def _rewind(self, frame):
+        """时间轴往回跳（循环播放、拖回开头）。
+
+        原来这里直接 reset_to_current_pose()：把所有布骨瞬间拽回当前帧骨骼姿态，
+        实测 390 个布骨里 216 个瞬间跳变、最大 0.76 m，循环播放一次布料就"啪"弹一下。
+        现在只把 last_frame 对齐到目标帧，物理状态原样保留；
+        下一次 step 会按新帧的骨骼姿态重设运动学目标，布料顺着惯性继续，不跳变。
+        """
+        self.last_frame = frame
 
     def stop(self, restore_initial=False):
         if self.stopped:
