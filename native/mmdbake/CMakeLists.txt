@@ -43,7 +43,7 @@ file(GLOB_RECURSE BULLET_SOURCES
     ${BULLET_SRC}/BulletDynamics/*.cpp)
 add_library(bullet STATIC ${BULLET_SOURCES})
 target_include_directories(bullet PUBLIC ${BULLET_SRC})
-target_compile_definitions(bullet PUBLIC BT_THREADSAFE=1)
+target_compile_definitions(bullet PUBLIC BT_THREADSAFE=1 BT_NO_PROFILE)
 if(MSVC)
     target_compile_options(bullet PRIVATE /w)
 else()

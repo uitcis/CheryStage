@@ -1,4 +1,4 @@
-#include "pmx_bullet_api.h"
+﻿#include "pmx_bullet_api.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1160,6 +1160,56 @@ int pmx_bullet_freeze_body_transforms(void* world_ptr, const PmxBtBodyTransform*
     return 1;
 }
 
+#if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
+#include <windows.h>
+namespace
+{
+void pmx_stage(const char* name)
+{
+    const char* path = std::getenv("PMX_MT_LOG");
+    if (!path) {
+        path = "C:\\Users\\ASUS\\AppData\\Local\\Temp\\mt_diag.log";
+    }
+    FILE* fp = std::fopen(path, "a");
+    if (!fp) {
+        return;
+    }
+    std::fprintf(fp, "[stage] %s\n", name);
+    std::fclose(fp);
+}
+// 诊断用：捕获 stepSimulation 内的结构化异常并打印故障指令地址与栈回溯，
+// 供用 pmx_bullet.map 离线定位。
+int dump_step_exception(const EXCEPTION_POINTERS* info)
+{
+    const EXCEPTION_RECORD* rec = info->ExceptionRecord;
+    HMODULE module = 0;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCSTR>(rec->ExceptionAddress), &module);
+    const auto base = reinterpret_cast<unsigned long long>(module);
+    const auto addr = reinterpret_cast<unsigned long long>(rec->ExceptionAddress);
+    const char* path = std::getenv("PMX_MT_LOG");
+    if (!path) {
+        path = "C:\\Users\\ASUS\\AppData\\Local\\Temp\\mt_diag.log";
+    }
+    FILE* fp = std::fopen(path, "a");
+    if (fp) {
+        std::fprintf(fp, "[step] AV code=0x%08lX addr=0x%llX fault=0x%llX base=0x%llX rva=0x%llX\n",
+                     static_cast<unsigned long>(rec->ExceptionCode), addr,
+                     rec->NumberParameters > 1 ? static_cast<unsigned long long>(rec->ExceptionInformation[1]) : 0ULL,
+                     base, addr - base);
+        void* frames[32] = {};
+        const USHORT count = RtlCaptureStackBackTrace(1, 32, frames, 0);
+        for (USHORT i = 0; i < count; ++i) {
+            const auto pc = reinterpret_cast<unsigned long long>(frames[i]);
+            std::fprintf(fp, "[step]   #%d 0x%llX rva=0x%llX\n", i, pc, pc - base);
+        }
+        std::fclose(fp);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+} // namespace
+#endif
+
 int pmx_bullet_step(void* world_ptr, float fixed_timestep, int max_substeps)
 {
     if (!world_ptr || fixed_timestep <= 0.0f || max_substeps < 1) {
@@ -1167,20 +1217,42 @@ int pmx_bullet_step(void* world_ptr, float fixed_timestep, int max_substeps)
     }
 
     PmxWorld& world = *static_cast<PmxWorld*>(world_ptr);
+#if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
+#define PMX_STAGE(name) pmx_stage(name)
+#else
+#define PMX_STAGE(name) ((void)0)
+#endif
+
+#if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
+    __try {
+#endif
+    PMX_STAGE("pre");
     remove_disabled_model_pairs(world);
     clear_disabled_model_manifolds(world);
+    PMX_STAGE("step:in");
     world.dynamics_world->stepSimulation(fixed_timestep, max_substeps, fixed_timestep);
+    PMX_STAGE("step:out");
     remove_disabled_model_pairs(world);
     clear_disabled_model_manifolds(world);
     if (world.use_locked_joint_pullback) {
         pullback_locked_joints(world);
+        PMX_STAGE("pullback");
         refresh_world_pairs(world);
+        PMX_STAGE("refresh");
         remove_disabled_model_pairs(world);
         clear_disabled_model_manifolds(world);
     }
     if (world.use_resting_body_stabilization) {
         stabilize_resting_bodies(world);
+        PMX_STAGE("resting");
     }
+    PMX_STAGE("done");
+#if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
+    }
+    __except (dump_step_exception(GetExceptionInformation())) {
+        std::abort();
+    }
+#endif
     return 1;
 }
 
@@ -1262,3 +1334,4 @@ int pmx_bullet_reset(void* world_ptr)
     refresh_world_pairs(world);
     return 1;
 }
+

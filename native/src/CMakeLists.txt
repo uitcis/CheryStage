@@ -35,7 +35,11 @@ file(GLOB_RECURSE BULLET_SOURCES
 
 add_library(bullet_static STATIC ${BULLET_SOURCES})
 target_include_directories(bullet_static PUBLIC ${BULLET_SRC})
-target_compile_definitions(bullet_static PUBLIC BT_THREADSAFE=1)
+# BT_NO_PROFILE：btQuickprof 的 CProfileManager 用全局 CurrentNode，且 BT_PROFILE/Stop_Profile
+# 在并行求解的工作线程里会同时走 Start/Stop，把 CurrentNode 踩成空 —— 主线程下一次
+# BT_PROFILE（例如 updateAabbs 开头）就会解引用空指针，报 access violation reading 0x0。
+# 插件从不读取剖析数据，直接关掉：既修掉这个崩溃，也省掉每次调用的开销。
+target_compile_definitions(bullet_static PUBLIC BT_THREADSAFE=1 BT_NO_PROFILE)
 if(MSVC)
     target_compile_options(bullet_static PRIVATE /w)
 else()
@@ -48,6 +52,15 @@ target_link_libraries(pmx_bullet PRIVATE bullet_static)
 if(MSVC)
     # 源码是 UTF-8（含中文注释），必须让 MSVC 按 UTF-8 解析，否则代码页 936 会解析出错
     target_compile_options(pmx_bullet PRIVATE /utf-8)
+    # 诊断构建：-DPMX_MT_SEH_DIAG=ON 时打开 SEH 捕获，并产出 map 供地址离线定位
+    option(PMX_MT_SEH_DIAG "Capture structured exceptions in mt solver and emit a linker map" OFF)
+    if(PMX_MT_SEH_DIAG)
+        target_compile_definitions(pmx_bullet PRIVATE PMX_MT_SEH_DIAG)
+        target_link_options(pmx_bullet PRIVATE "/MAP:${CMAKE_BINARY_DIR}/pmx_bullet.map" "/MAPINFO:EXPORTS")
+        # 诊断构建同时产出 PDB，便于 dumpbin /SYMBOLS 把崩溃 RVA 精确解析到函数
+        target_compile_options(pmx_bullet PRIVATE /Zi)
+        target_link_options(pmx_bullet PRIVATE /DEBUG /DEBUGTYPE:cv /OPT:REF)
+    endif()
 endif()
 if(WIN32)
     find_package(Threads REQUIRED)

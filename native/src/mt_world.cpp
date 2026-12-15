@@ -1,9 +1,30 @@
-#include "mt_world.h"
+﻿#include "mt_world.h"
 
 #include <chrono>
 #include <cstdio>
+#include <cstdarg>
 #include <cstdlib>
+#include <unordered_map>
 #include <utility>
+
+// 诊断输出统一写到固定文件，避免 Blender 后台模式下 stderr 被吞。
+// 只有显式设置 PMX_MT_LOG 才写日志：正式运行没有任何文件 I/O。
+static void mtDiagLog(const char* fmt, ...)
+{
+    const char* path = std::getenv("PMX_MT_LOG");
+    if (!path) {
+        return;
+    }
+    FILE* fp = std::fopen(path, "a");
+    if (!fp) {
+        return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(fp, fmt, args);
+    va_end(args);
+    std::fclose(fp);
+}
 
 #include "BulletCollision/CollisionDispatch/btSimulationIslandManager.h"
 
@@ -12,6 +33,40 @@ namespace
 bool mtDebugEnabled();
 void mtDebugAdd(const char* label, double ms);
 } // namespace
+
+#if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
+#include <windows.h>
+#pragma comment(lib, "kernel32.lib")
+
+namespace
+{
+    // 诊断用：把结构化异常（AV 等）的故障指令地址、故障地址与栈回溯打到 stderr，
+    // 供事后用 pmx_bullet.map 离线定位到具体函数。
+    int mtDumpException(const EXCEPTION_POINTERS* info, int batchIndex, int worker,
+                        int bodyCount, int manifoldCount, int constraintCount)
+    {
+        const EXCEPTION_RECORD* rec = info->ExceptionRecord;
+        HMODULE module = 0;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(rec->ExceptionAddress), &module);
+        const auto base = reinterpret_cast<unsigned long long>(module);
+        const auto addr = reinterpret_cast<unsigned long long>(rec->ExceptionAddress);
+        mtDiagLog(
+                     "[mt] AV code=0x%08lX addr=0x%llX fault=0x%llX base=0x%llX rva=0x%llX batch=%d worker=%d bodies=%d manifolds=%d constraints=%d\n",
+                     static_cast<unsigned long>(rec->ExceptionCode), addr,
+                     rec->NumberParameters > 1 ? static_cast<unsigned long long>(rec->ExceptionInformation[1]) : 0ULL,
+                     base, addr - base, batchIndex, worker, bodyCount, manifoldCount, constraintCount);
+        void* frames[24] = {};
+        const USHORT count = RtlCaptureStackBackTrace(1, 24, frames, 0);
+        for (USHORT i = 0; i < count; ++i) {
+            const auto pc = reinterpret_cast<unsigned long long>(frames[i]);
+            mtDiagLog( "[mt]   #%d 0x%llX rva=0x%llX\n", i, pc, pc - base);
+        }
+        std::fflush(stderr);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+} // namespace
+#endif
 
 namespace mmdstudio
 {
@@ -74,19 +129,16 @@ public:
         int numManifolds,
         int islandId) override
     {
-        // btSimulationIslandManager 传进来的 bodies 是"累计前缀"：m_islandBodies 一直
-        // push_back，size 也是累计值，因此第 N 个岛拿到的是前 N 个岛刚体的并集。
-        // 单线程顺序执行时这只是多装配一遍（没有约束的刚体冲量恒为 0，结果不变），
-        // 但并行执行会让不同批写同一批刚体（数据竞争、结果不确定）。
-        // 这里只取"上一次回调之后新增的那一段"，得到互斥的逐岛切片。
-        const int sliceBegin = lastBodyCount_;
-        const int sliceCount = numBodies - sliceBegin;
-        lastBodyCount_ = numBodies;
-
+        // Bullet 的 btSimulationIslandManager 每处理完一个岛就把 m_islandBodies 清空、
+        // 并只把本岛的流形段（startManifold / numIslandManifolds）交给回调：
+        // bodies 与 manifolds 都已经是"本岛"的互斥切片，不能再按累计前缀二次切片。
+        // （旧实现按累计前缀切片，第二个岛起 sliceCount 变负、刚体数为 0 而流形非空，
+        //  求解器拿不到对应 solver body，解引用空指针直接 AV——多线程才走到这条路。）
         if (islandId < 0) {
             // 不拆岛：所有东西一次解完，单线程也是这条路径。
             SolveBatch batch;
-            append(batch, bodies, numBodies, manifolds, numManifolds, &sorted_[0], sorted_.size());
+            append(batch, bodies, numBodies, manifolds, numManifolds,
+                   sorted_.size() ? &sorted_[0] : 0, sorted_.size());
             batches_.push_back(std::move(batch));
             return;
         }
@@ -106,8 +158,8 @@ public:
             }
         }
 
-        btCollisionObject** islandBodies = bodies + sliceBegin;
-        const int islandBodyCount = sliceCount > 0 ? sliceCount : 0;
+        btCollisionObject** islandBodies = bodies;
+        const int islandBodyCount = numBodies > 0 ? numBodies : 0;
 
         if (solverInfo_->m_minimumSolverBatchSize <= 1) {
             SolveBatch batch;
@@ -165,7 +217,6 @@ private:
     btContactSolverInfo* solverInfo_;
     btAlignedObjectArray<btTypedConstraint*>& sorted_;
     btDispatcher* dispatcher_;
-    int lastBodyCount_ = 0;
     SolveBatch current_;
     std::vector<SolveBatch> batches_;
 };
@@ -211,7 +262,7 @@ void mtDebugAdd(const char* label, double ms)
             slot.total += ms;
             ++slot.calls;
             if (slot.calls % 60 == 0) {
-                std::fprintf(stderr, "[mt] %s avg_ms=%.3f calls=%d\n", label, slot.total / slot.calls, slot.calls);
+                mtDiagLog( "[mt] %s avg_ms=%.3f calls=%d\n", label, slot.total / slot.calls, slot.calls);
             }
             return;
         }
@@ -285,21 +336,81 @@ void btMtDiscreteDynamicsWorld::solveConstraints(btContactSolverInfo& solverInfo
     std::vector<SolveBatch>& batches = callback.batches();
     const int batchCount = static_cast<int>(batches.size());
 
-    pool_.parallelFor(batchCount, [this, &batches, &solverInfo, dispatcher](int index, int worker) {
+    // 诊断：同一刚体是否被多个批次同时解 —— 并行求解不允许（companionId 与冲量写回会互相踩）。
+    static const bool dupDiag = std::getenv("PMX_MT_DUP") != 0;
+    if (dupDiag) {
+        std::unordered_map<const btCollisionObject*, int> seen;
+        long long totalBodies = 0;
+        for (int i = 0; i < batchCount; ++i) {
+            for (int b = 0; b < batches[i].bodies.size(); ++b) {
+                const btCollisionObject* body = batches[i].bodies[b];
+                ++seen[body];
+                ++totalBodies;
+            }
+        }
+        int dupBodies = 0;
+        int dupDynamic = 0;
+        int shown = 0;
+        for (const auto& kv : seen) {
+            if (kv.second <= 1) {
+                continue;
+            }
+            ++dupBodies;
+            const btRigidBody* rb = btRigidBody::upcast(kv.first);
+            const bool dynamic = rb && rb->getInvMass() > 0.0f;
+            if (dynamic) {
+                ++dupDynamic;
+            }
+            if (shown < 5) {
+                mtDiagLog( "[mt] dup body=%p count=%d invMass=%g kinematic=%d\n", (const void*)kv.first,
+                             kv.second, rb ? rb->getInvMass() : -1.0f, rb ? (rb->isKinematicObject() ? 1 : 0) : -1);
+                ++shown;
+            }
+        }
+        mtDiagLog( "[mt] batches=%d bodies=%lld unique=%zu dup=%d dupDynamic=%d\n", batchCount, totalBodies,
+                     seen.size(), dupBodies, dupDynamic);
+    }
+
+    // 诊断开关：PMX_MT_SERIAL=1 时在 mt 世界里串行求解（保留多线程世界与岛拆分，
+    // 只去掉并发），用来区分"并发数据竞争"和"岛/批划分本身"的问题。
+    static const bool serialSolve = std::getenv("PMX_MT_SERIAL") != 0;
+
+    auto runBatch = [this, &batches, &solverInfo, dispatcher](int index, int worker) {
         SolveBatch& batch = batches[index];
         btConstraintSolver* solver = threadSolvers_[worker].get();
-        solver->solveGroup(
-            batch.bodies.size() ? &batch.bodies[0] : 0,
-            batch.bodies.size(),
-            batch.manifolds.size() ? &batch.manifolds[0] : 0,
-            batch.manifolds.size(),
-            batch.constraints.size() ? &batch.constraints[0] : 0,
-            batch.constraints.size(),
-            solverInfo,
-            getDebugDrawer(),
-            dispatcher);
+#if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
+        __try {
+#endif
+            solver->solveGroup(
+                batch.bodies.size() ? &batch.bodies[0] : 0,
+                batch.bodies.size(),
+                batch.manifolds.size() ? &batch.manifolds[0] : 0,
+                batch.manifolds.size(),
+                batch.constraints.size() ? &batch.constraints[0] : 0,
+                batch.constraints.size(),
+                solverInfo,
+                getDebugDrawer(),
+                dispatcher);
+#if defined(_MSC_VER) && defined(PMX_MT_SEH_DIAG)
+        }
+        __except (mtDumpException(GetExceptionInformation(), index, worker,
+                                  static_cast<int>(batch.bodies.size()),
+                                  static_cast<int>(batch.manifolds.size()),
+                                  static_cast<int>(batch.constraints.size()))) {
+            std::abort();
+        }
+#endif
         batch.clear();
-    });
+    };
+
+    if (serialSolve) {
+        for (int index = 0; index < batchCount; ++index) {
+            runBatch(index, 0);
+        }
+    }
+    else {
+        pool_.parallelFor(batchCount, runBatch);
+    }
 
     mainSolver->allSolved(solverInfo, getDebugDrawer());
 
@@ -322,3 +433,6 @@ void btMtDiscreteDynamicsWorld::solveConstraints(btContactSolverInfo& solverInfo
 }
 
 } // namespace mmdstudio
+
+
+
