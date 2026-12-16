@@ -1159,9 +1159,13 @@ class TimelineController(TimerController):
     def tick(self):
         if not self.running:
             return None
-        if _is_animation_playing():
-            # 播放时物理由 frame_change 驱动，tick 只维持定时心跳
-            _diag_tick("tl-tick playing (frame handler drives physics)")
+        # 播放期间（或最近 0.5s 内刚发生过帧推进，覆盖定时器上下文取不到
+        # screen.is_animation_playing 的情况）物理只允许 frame_change 驱动。
+        # 否则 timer 会在动画驱动的骨骼变化上误判为“用户拖拽交互”，触发
+        # interaction snap/额外步进，与逐帧解算互相反馈，表现为播放后头发飞掉。
+        recent_frame = (time.perf_counter() - getattr(self, "_last_frame_event_time", 0.0)) < 0.5
+        if _is_animation_playing() or recent_frame:
+            _diag_tick("tl-play-skip recent=%.2f" % recent_frame)
             return max(0.001, _fixed_timestep(self.settings) * 0.5)
         return super().tick()
 
@@ -1225,6 +1229,7 @@ class TimelineController(TimerController):
         if self._internal_frame_set:
             return
 
+        self._last_frame_event_time = time.perf_counter()
         try:
             is_animation_playing = _is_animation_playing()
             _diag_log("fc f%d playing=%s last=%d" % (int(scene.frame_current), is_animation_playing, self.last_frame))
