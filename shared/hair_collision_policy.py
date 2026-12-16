@@ -28,10 +28,13 @@ def is_hair_name(name):
     return any(hint in text for hint in HAIR_NAME_HINTS)
 
 
-def apply_hair_self_collision_policy(entries, hair_self_collision=False):
+def apply_hair_self_collision_policy(entries, hair_self_collision=False, mask_is_collide=False):
     """就地修改 ``entries`` 里每项的 group / mask。
 
     ``entries`` 是可变映射列表，每项至少有 ``name`` / ``group`` / ``mask`` 三个键。
+    ``mask`` 默认按"屏蔽位"解释（bit=1 表示不与第 i 组碰撞，实时侧 no_collision_mask
+    就是这个方向）；烘焙 PMX 导出里的 mask 是 saba 直接当 Bullet 碰撞掩码用的
+    "可碰撞位"（mmd_tools bool 为 False 的位），传 ``mask_is_collide=True``。
     返回 (改动的头发刚体数, 使用的头发组号或 None)。
     """
     hair_entries = [entry for entry in entries if is_hair_name(entry.get("name"))]
@@ -53,6 +56,10 @@ def apply_hair_self_collision_policy(entries, hair_self_collision=False):
     original_hair_groups = {int(entry.get("group", 0)) for entry in hair_entries}
     hair_ids = {id(entry) for entry in hair_entries}
 
+    if mask_is_collide:
+        for entry in entries:
+            entry["mask"] = (~int(entry.get("mask", 0))) & 0xFFFF
+
     for entry in entries:
         mask = int(entry.get("mask", 0)) & 0xFFFF
         if id(entry) in hair_ids:
@@ -63,5 +70,9 @@ def apply_hair_self_collision_policy(entries, hair_self_collision=False):
         collides_with_hair = any(((mask >> group) & 1) == 0 for group in original_hair_groups)
         if collides_with_hair:
             entry["mask"] = (mask & ~(1 << hair_group)) & 0xFFFF
+
+    if mask_is_collide:
+        for entry in entries:
+            entry["mask"] = (~int(entry.get("mask", 0))) & 0xFFFF
 
     return len(hair_entries), hair_group

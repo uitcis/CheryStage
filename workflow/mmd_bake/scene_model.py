@@ -83,7 +83,7 @@ def _hair_self_collision_policy(rigids):
             "group": int(mr.collision_group_number),
             "mask": sum(1 << i for i, v in enumerate(mr.collision_group_mask) if not v) & 0xFFFF,
         })
-    hair_policy.apply_hair_self_collision_policy(entries, hair_self_collision=enabled)
+    hair_policy.apply_hair_self_collision_policy(entries, hair_self_collision=enabled, mask_is_collide=True)
     return {id(ob): entry for ob, entry in zip(rigids, entries)}
 
 

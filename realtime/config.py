@@ -66,15 +66,15 @@ QUALITY_PRESETS = {
         "prewarm_steps": 5,
         "solver_iterations": 20,
         "use_frame_offset": True,
-        # 实测：全局关节不下发 ERP/CFM（沿用 Bullet 默认）+ 锁死关节给硬约束，
-        # 静止时头发自激从 0.054 m/帧 降到 0.012，跟随幅度裙 0.070→0.280、夹克 0.099→0.208。
-        "joint_stop_erp": -1.0,
-        "joint_stop_cfm": -1.0,
-        "locked_joint_stop_erp": 0.2,
-        "locked_joint_stop_cfm": 0.0002,
+        # 1.0.16 曾乘"碰撞掩码取反 bug"的便把这些值改成 -1/-1/0.2/0.0002；
+        # 掩码修复回 1.0.10 语义后重测：这组软约束(0.5/0.1)静止发梢抖动 0.0034 m/帧，
+        # 新值反而 0.0196 m/帧（更差），恢复 1.0.10 的默认。
+        "joint_stop_erp": 0.5,
+        "joint_stop_cfm": 0.1,
+        "locked_joint_stop_erp": 0.5,
+        "locked_joint_stop_cfm": 0.1,
         "locked_joint_pullback": True,
         "resting_body_stabilization": False,
-        # 头发-头发自碰撞默认关闭：关掉后静止发梢自激 0.0122 -> 0.0004 m/帧（见 pmx_data_reader）
         "hair_self_collision": False,
     },
     "PREVIEW": {
@@ -83,13 +83,12 @@ QUALITY_PRESETS = {
         "prewarm_steps": 0,
         "solver_iterations": 10,
         "use_frame_offset": True,
-        "joint_stop_erp": -1.0,
-        "joint_stop_cfm": -1.0,
-        "locked_joint_stop_erp": 0.2,
-        "locked_joint_stop_cfm": 0.0002,
+        "joint_stop_erp": 0.5,
+        "joint_stop_cfm": 0.1,
+        "locked_joint_stop_erp": 0.5,
+        "locked_joint_stop_cfm": 0.1,
         "locked_joint_pullback": True,
         "resting_body_stabilization": True,
-        # 头发-头发自碰撞默认关闭：关掉后静止发梢自激 0.0122 -> 0.0004 m/帧（见 pmx_data_reader）
         "hair_self_collision": False,
     },
 }
@@ -868,10 +867,11 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
         return True
 
 
-# 旧版把关节做成"软约束(0.5/0.1)+弱回拉(0.15)"，静止时头发一直自激、裙摆被钉住。
-# 打开旧文件时把这一组仍在原厂旧值的设置迁到新默认；用户手动改过任何一项就原样保留。
-_OLD_JOINT_DEFAULTS = (0.5, 0.1, 0.5, 0.1)
-_NEW_JOINT_DEFAULTS = (-1.0, -1.0, 0.2, 0.0002)
+# 1.0.16~1.0.18 曾把默认关节参数改成 (-1,-1,0.2,0.0002)；那是在碰撞掩码取反 bug 下
+# 调出来的，掩码恢复后这组值让静止发梢抖得更厉害（0.0196 vs 0.0034 m/帧）。
+# 打开旧文件时把还停在这组值上的设置迁回 1.0.10 的默认；用户改过任何一项就原样保留。
+_OLD16_JOINT_DEFAULTS = (-1.0, -1.0, 0.2, 0.0002)
+_RESTORED_JOINT_DEFAULTS = (0.5, 0.1, 0.5, 0.1)
 
 
 def migrate_joint_defaults(scene):
@@ -884,11 +884,11 @@ def migrate_joint_defaults(scene):
         round(float(settings.locked_joint_stop_erp), 6),
         round(float(settings.locked_joint_stop_cfm), 6),
     )
-    if now != _OLD_JOINT_DEFAULTS:
+    if now != _OLD16_JOINT_DEFAULTS:
         return False
     for key, value in zip(
         ("joint_stop_erp", "joint_stop_cfm", "locked_joint_stop_erp", "locked_joint_stop_cfm"),
-        _NEW_JOINT_DEFAULTS,
+        _RESTORED_JOINT_DEFAULTS,
     ):
         setattr(settings, key, value)
     return True

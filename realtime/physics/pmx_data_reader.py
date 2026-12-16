@@ -93,23 +93,22 @@ def _vec3(value, fallback=(0.0, 0.0, 0.0)):
 
 
 def _bool_mask_to_bits(mask):
-    """把 mmd_tools 的 collision_group_mask 转为 PMX 语义的"不碰撞位"。
+    """把 mmd_tools 的 collision_group_mask 转成实时侧 no_collision_mask 的位集合。
 
-    mmd_tools.MMDRigidBody.collision_group_mask[i] 的 **True 表示"会与第 i 组碰撞"**
-    （见其 importer: `[rigid.collision_group_mask & (1<<i) == 0 for i]` 与 exporter:
-    `if not v: mask |= 1<<i`，两者自洽；属性描述文字 "can not collide with" 是写反的）。
+    注意这里存的"位集合"实际是 mmd_tools 里为 True 的那些位
+    （mmd_tools importer: bool = PMX 非衝突フラグ的位 == 0，也就是"能碰撞"的组），
+    下游 bullet_native / shared_physics_world 会再做 ``0xFFFF & ~no_collision_mask``
+    得到交给 Bullet 的 collision filter mask，最终结果等于 saba / MMD 的语义：
+    PMX 非衝突フラグ原值直接当 Bullet 的碰撞掩码用。
 
-    PMX / Bullet filter 的位语义相反：**bit=1 表示不与第 i 组碰撞**。
-    因此必须在 ``not`` 之后置位。若按 True 直接置位，no_collision_mask 会整体取反，
-    导致本应靠关节连接、不与任何组碰撞的刚体（PMX mask=0xffff）被当成与所有组互撞，
-    这是多段链（裙摆/头发）持续抖动的一个典型来源。
-
-    返回值与 workflow 烘焙侧 scene_model.write_model() 的掩码算法一致：
-        sum(1 << i for i, v in enumerate(mask) if not v)
+    1.0.11 曾把这里改成 ``if not can_collide``（认为 PMX 语义是 bit=1 不碰撞再做一次取反），
+    但下游本来已经做了一次 ~，两次取反后 collide mask 与 saba/烘焙侧完全相反：
+    身体碰撞体（group 0）collide mask 变成 0（谁都不碰），裙子只和自己组碰，
+    头发只和组 1 碰 —— 实时碰撞几乎全废。这里恢复 1.0.10 的写法。
     """
     bits = 0
-    for index, can_collide in enumerate(mask):
-        if not can_collide:
+    for index, blocked in enumerate(mask):
+        if blocked:
             bits |= 1 << index
     return bits
 

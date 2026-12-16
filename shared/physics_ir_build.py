@@ -272,6 +272,7 @@ def from_scene_bake(root, arm=None) -> ir.BakeModel:
     apply_hair_self_collision_policy(
         hair_entries,
         hair_self_collision=bool(getattr(settings, "hair_self_collision", False)) if settings is not None else False,
+        mask_is_collide=True,
     )
     rigids = []
     for ob, entry in zip(rigid_objects, hair_entries):
