@@ -21,7 +21,6 @@ import bpy
 from mathutils import Matrix, Vector
 
 from . import physics_ir as ir
-from .hair_collision_policy import apply_hair_self_collision_policy
 try:
     from ..realtime.physics import pmx_data_reader
 except ImportError:
@@ -75,6 +74,7 @@ def from_scene(context_or_object, root=None, *, include_zone_rules=True,
             include_pairs=not for_bake,
             apply_parent_chain=not for_bake,
             apply_zone_rules=not for_bake,
+            apply_hair_policy=not for_bake,
         )
     scene_root = model.root
     armature = model.armature
@@ -259,23 +259,10 @@ def from_scene_bake(root, arm=None) -> ir.BakeModel:
     )
 
     rigid_index = {ob: i for i, ob in enumerate(rigid_objects)}
-    # 与实时/PMX 导出同口径：默认关掉头发-头发自碰撞（否则静止发梢 1.5~2 Hz 自激）
-    settings = getattr(getattr(bpy.context, "scene", None), "pmx_physics", None)
-    hair_entries = []
-    for ob in rigid_objects:
-        mr = ob.mmd_rigid
-        hair_entries.append({
-            "name": mr.name_j or ob.name,
-            "group": int(mr.collision_group_number),
-            "mask": sum(1 << i for i, v in enumerate(mr.collision_group_mask) if not v) & 0xFFFF,
-        })
-    apply_hair_self_collision_policy(
-        hair_entries,
-        hair_self_collision=bool(getattr(settings, "hair_self_collision", False)) if settings is not None else False,
-        mask_is_collide=True,
-    )
+    # 烘焙严格保留 PMX 原始碰撞组/掩码。头发策略只允许存在于实时解算侧；
+    # 1.0.19 的烘焙掩码重排会让裙子在前几帧获得错误碰撞并产生大幅甩动。
     rigids = []
-    for ob, entry in zip(rigid_objects, hair_entries):
+    for ob in rigid_objects:
         t, r, s = (to_arm @ _to_ancestor(ob, root)).decompose()
         mr, rb = ob.mmd_rigid, ob.rigid_body
         shape = BAKE_SHAPES.get(str(mr.shape), 0)
@@ -286,8 +273,10 @@ def from_scene_bake(root, arm=None) -> ir.BakeModel:
         rigids.append(ir.BakeRigid(
             name=mr.name_j or ob.name,
             bone_index=bone_index.get(mr.bone, -1),
-            collision_group=int(entry["group"]),
-            collision_mask=int(entry["mask"]) & 0xFFFF,
+            collision_group=int(mr.collision_group_number),
+            collision_mask=sum(
+                1 << i for i, v in enumerate(mr.collision_group_mask) if not v
+            ) & 0xFFFF,
             shape=shape,
             size=(float(size.x), float(size.y), float(size.z)),
             position=(float(t.x) * k, float(t.z) * k, float(t.y) * k),

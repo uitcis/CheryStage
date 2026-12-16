@@ -540,7 +540,8 @@ def _apply_dynamic_parent_chain_correction(rigid_bodies, joints, armature, setti
 
 
 def read_model(context_or_object, root=None, *, include_pairs=True,
-               apply_parent_chain=True, apply_zone_rules=True):
+               apply_parent_chain=True, apply_zone_rules=True,
+               apply_hair_policy=True):
     """读取场景里的 mmd_tools 刚体/关节，构造 PmxModelData。
 
     参数（都保持默认，现有调用行为不变）：
@@ -548,6 +549,7 @@ def read_model(context_or_object, root=None, *, include_pairs=True,
                             烘焙只需要刚体/关节原始数据，可传 False 省 ~100ms。
       apply_parent_chain  : 是否把动态父链中的 type2 刚体降级为 type1（实时稳定性妥协）。
       apply_zone_rules    : 是否套用实时 zone rule 强度（烘焙 PMX 不使用）。
+      apply_hair_policy   : 是否重排头发碰撞组（仅实时使用；烘焙必须保留原始 PMX 掩码）。
     """
     if root is None:
         if _mmd_type(context_or_object) == "ROOT" or hasattr(context_or_object, "matrix_world"):
@@ -584,7 +586,10 @@ def read_model(context_or_object, root=None, *, include_pairs=True,
         parent_chain_corrections = _apply_dynamic_parent_chain_correction(rigid_bodies, joints, armature, settings)
     else:
         parent_chain_corrections = 0
-    hair_self_collision_disabled = _apply_hair_self_collision_policy(rigid_bodies, settings)
+    if apply_hair_policy:
+        hair_self_collision_disabled = _apply_hair_self_collision_policy(rigid_bodies, settings)
+    else:
+        hair_self_collision_disabled = 0
     if include_pairs:
         non_collision_pairs = _build_non_collision_pairs(rigid_bodies, joints, object_to_rigid_index)
     else:

@@ -671,32 +671,11 @@ class CHERY_OT_mmd_bake(bpy.types.Operator):
         """The model for mmdbake (Blender action input): built from the scene, or the PMX file if the
         scene has no rigid bodies for it. None (and an error) if there is neither.
 
-        模型写出优先走烘焙专用快速 IR 投影（from_scene_bake -> write_model_from_ir），
-        只保留 PMX 字段，不做完整 IR 的量化/校验；产物与旧 write_model() 逐字节一致。
-        若快速路径失败，依次回退完整 IR、旧 write_model()，保证插件可用。
+        烘焙固定使用 1.0.10 验证过的 write_model() 路径，保留 PMX 原始碰撞组/掩码；
+        IR 投影仅用于实时侧，避免末位矩阵换算和碰撞策略重排影响烘焙结果。
         """
         if scene_model.has_physics(root):
-            written = False
-            try:
-                from ...shared import physics_ir_build as _ir_build
-                _bake_model = _ir_build.from_scene_bake(root, arm)
-                scene_model.write_model_from_ir(_bake_model, path)
-                written = True
-            except Exception as _fast_exc:
-                import traceback
-                traceback.print_exc()
-                print("[mmd_bake] 快速 IR 烘焙模型失败，尝试完整 IR:", repr(_fast_exc))
-            if not written:
-                try:
-                    from ...shared import physics_ir_build as _ir_build
-                    _ir_model = _ir_build.from_scene(root, for_bake=True)
-                    scene_model.write_model_from_ir(_ir_model, path)
-                    written = True
-                except Exception as _ir_exc:
-                    traceback.print_exc()
-                    print("[mmd_bake] IR 模型写入失败，回退旧 write_model:", repr(_ir_exc))
-            if not written:
-                scene_model.write_model(root, arm, path)
+            scene_model.write_model(root, arm, path)
             self._tmp.append(path)
             return path
         pmx, _ = paths.autofill(root, arm)
