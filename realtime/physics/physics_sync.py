@@ -1312,8 +1312,8 @@ def _make_controller(context, settings, world):
         controller.detached_display_objects = detached
         _register_controller(controller)
         bpy.app.handlers.frame_change_post.append(controller.handler)
-        # 非播放时的骨骼交互响应（tick 继承自 TimerController）
-        bpy.app.timers.register(controller.timer_callback, first_interval=0.0)
+        # 时间轴模式不注册 wall-clock timer：播放时只允许 frame_change 驱动，
+        # 避免 timer 把动画骨骼变化误判为拖拽交互并与逐帧解算互相反馈。
         _diag_log("start controller=Timeline timeline=%s threads=%s action=%s" % (
             settings.timeline_mode, _realtime_threads(settings),
             getattr(controller, "has_armature_action", None)))

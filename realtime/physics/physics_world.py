@@ -21,6 +21,24 @@ _PERF_STAGE_KEYS = (
 )
 
 
+def _matrix_map_is_finite(matrices):
+    """native 回读矩阵是否全部有限；NaN/Inf 不能写回 Blender 骨骼。"""
+    try:
+        if matrices is None:
+            return True
+        values = matrices.values() if isinstance(matrices, dict) else matrices
+        for matrix in values:
+            if matrix is None:
+                continue
+            for row in matrix:
+                for value in row:
+                    if not math.isfinite(float(value)):
+                        return False
+        return True
+    except Exception:
+        return False
+
+
 def _default_apply_options():
     return {
         "update_rigid_objects": True,
@@ -581,6 +599,17 @@ class PhysicsWorld:
             readback_start = time.perf_counter()
             body_matrices = self.native.get_body_transforms(len(self.model.rigid_bodies))
             readback_ms = (time.perf_counter() - readback_start) * 1000.0
+            if not _matrix_map_is_finite(body_matrices):
+                # 极端穿模/跳帧可能让 Bullet 约束求解发散。绝不能把 NaN 写到
+                # pose bones（会造成整模型骨骼永久消失）；回到当前动画姿态，
+                # 下一帧由运动学目标重新建立刚体状态。
+                self.performance["nan_reset_count"] = int(
+                    self.performance.get("nan_reset_count", 0)
+                ) + 1
+                self.reset_to_current_pose()
+                if self.model is not None and self.model.root is not None:
+                    self._last_root_world = self.model.root.matrix_world.copy()
+                return
             apply_start = time.perf_counter()
             self._apply_body_matrices(body_matrices)
             apply_ms = (time.perf_counter() - apply_start) * 1000.0
