@@ -1,4 +1,6 @@
+import os
 import time
+import traceback
 
 import bpy
 
@@ -7,6 +9,60 @@ from .hybrid_physics_world import HybridPhysicsWorld
 from .shared_physics_world import SharedPhysicsWorld
 from .shadow_physics_world import ShadowPhysicsWorld
 from .types import MODE_STATIC
+
+
+class _DiagLogger:
+    """轻量诊断日志：项目根存在 _rtlog.on 文件时才写 _rtlog.txt。
+
+    记录实时会话内部状态（控制器类型/播放状态/帧号/步进/写回数），
+    用于定位"后台仿真通过但 GUI 实际不工作"的 GUI 独有问题。
+    """
+
+    _FLAG = r"D:\Users\ASUS\Documents\Code\MMD物理\_rtlog.on"
+    _PATH = r"D:\Users\ASUS\Documents\Code\MMD物理\_rtlog.txt"
+
+    def __init__(self):
+        self._fh = None
+        self._tick_count = 0
+
+    def _open(self):
+        if self._fh is not None:
+            return self._fh if os.path.exists(self._FLAG) else None
+        if os.path.exists(self._FLAG):
+            try:
+                self._fh = open(self._PATH, "a", encoding="utf-8", buffering=1)
+                self._fh.write("=== session %s addon %s ===\n" % (
+                    time.strftime("%H:%M:%S"),
+                    getattr(__import__("mmd_studio"), "bl_info", {}).get("version", "?"),
+                ))
+                return self._fh
+            except Exception:
+                self._fh = None
+        return None
+
+    def event(self, msg):
+        fh = self._open()
+        if fh:
+            try:
+                fh.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+            except Exception:
+                pass
+
+    def tick_throttled(self, msg, every=30):
+        self._tick_count += 1
+        if self._tick_count % every == 0:
+            self.event(msg)
+
+
+_diag = _DiagLogger()
+
+
+def _diag_log(msg):
+    _diag.event(msg)
+
+
+def _diag_tick(msg):
+    _diag.tick_throttled(msg)
 
 
 def _realtime_threads(settings):
@@ -532,12 +588,16 @@ class TimerController:
 
             fixed_step = _fixed_timestep(self.settings)
             is_animation_playing = _is_animation_playing()
+            _diag_tick("tick playing=%s acc=%.3f frame=%d last=%d dirty=%s" % (
+                is_animation_playing, self.accumulator, int(self.scene.frame_current),
+                self.last_frame, getattr(self, "_scene_dirty", None)))
             if is_animation_playing != self._was_animation_playing:
                 self._was_animation_playing = is_animation_playing
                 self.last_frame = int(self.scene.frame_current)
                 self.accumulator = 0.0
                 self.world.flush_depsgraph()
                 self.world.reset_to_current_pose()
+                _diag_log("tick FLIP playing=%s reset" % is_animation_playing)
                 return max(0.001, fixed_step * 0.5)
             if self._sync_changed_scene_frame(fixed_step):
                 return max(0.001, fixed_step * 0.5)
@@ -561,6 +621,7 @@ class TimerController:
                     interaction_kind = self._interaction_fallback_kind()
                     self._configure_interaction_pose_scope(interaction_kind, now)
             if self._maybe_interaction_response(now, fixed_step, interaction_kind):
+                _diag_log("ix response kind=%s" % interaction_kind)
                 _publish_all_performance(self.settings)
                 return 0.001
 
@@ -590,9 +651,11 @@ class TimerController:
                 self.world.record_flush_time(flush_ms)
                 self.world.record_tick_time((time.perf_counter() - tick_start) * 1000.0, steps)
                 _publish_all_performance(self.settings)
+                _diag_tick("tick steps=%d wrote=%s" % (steps, self._last_step_wrote_results()))
 
             return max(0.001, fixed_step * 0.5)
         except Exception as exc:
+            _diag_log("tick EXC %r\n%s" % (exc, traceback.format_exc()))
             self.settings.status = str(exc)
             self.settings.is_running = False
             self.stop()
@@ -1108,17 +1171,20 @@ class TimelineController(TimerController):
 
         try:
             is_animation_playing = _is_animation_playing()
+            _diag_log("fc f%d playing=%s last=%d" % (int(scene.frame_current), is_animation_playing, self.last_frame))
             if is_animation_playing != self._was_animation_playing:
                 self._was_animation_playing = is_animation_playing
                 self.world.flush_depsgraph()
                 self.world.reset_to_current_pose()
                 self.last_frame = int(scene.frame_current)
+                _diag_log("fc FLIP playing=%s reset" % is_animation_playing)
                 return
 
             frame = int(scene.frame_current)
             if frame == self.last_frame:
                 return
             if frame < self.last_frame:
+                _diag_log("fc REWIND %d->%d" % (self.last_frame, frame))
                 self._rewind(frame)
                 return
 
@@ -1132,9 +1198,11 @@ class TimelineController(TimerController):
             finally:
                 self._internal_frame_set = False
             _publish_performance(self.settings, self.world)
+            _diag_log("fc ADV %d->%d done" % (self.last_frame, frame))
 
             self.last_frame = frame
         except Exception as exc:
+            _diag_log("fc EXC %r\n%s" % (exc, traceback.format_exc()))
             self.settings.status = str(exc)
             self.settings.is_running = False
             self.stop()
@@ -1172,12 +1240,17 @@ def _make_controller(context, settings, world):
         bpy.app.handlers.frame_change_post.append(controller.handler)
         # 非播放时的骨骼交互响应（tick 继承自 TimerController）
         bpy.app.timers.register(controller.timer_callback, first_interval=0.0)
+        _diag_log("start controller=Timeline timeline=%s threads=%s action=%s" % (
+            settings.timeline_mode, _realtime_threads(settings),
+            getattr(controller, "has_armature_action", None)))
         return controller
 
     controller = TimerController(world, settings, context.scene)
     controller.detached_display_objects = detached
     _register_controller(controller)
     bpy.app.timers.register(controller.timer_callback, first_interval=0.0)
+    _diag_log("start controller=Timer threads=%s action=%s" % (
+        _realtime_threads(settings), getattr(controller, "has_armature_action", None)))
     return controller
 
 
