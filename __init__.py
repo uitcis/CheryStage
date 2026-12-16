@@ -14,13 +14,22 @@
 bl_info = {
     "name": "MMD Studio",
     "author": "克里斯提亚娜 (MikuMikuPhysics), Chery (CheryStage)",
-    "version": (1, 0, 19),
+    "version": (1, 0, 20),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > MMD Studio",
     "description": "MMD 物理：一个实时、一个烘焙",
     "category": "Animation",
     "license": "GPL-3.0-or-later",
 }
+
+import os
+
+# 原生层锁定关节回拉强度。1.0.16 重编 pmx_bullet.dll 时默认值从 0.15 改成 0.40，
+# 但那次调参是在后来被判定为“碰撞掩码整体反转”的错误状态下进行的。掩码与关节
+# 参数恢复 1.0.10 语义后，0.40 会明显改变摆动幅度；0.15 的无头结果与 1.0.10 逐帧
+# 一致（静止抖动/摆动跟随）。DLL 在创建 PmxWorld 时读取本变量，必须在原生库加载
+# 前设置；外部已显式设置 PMX_PULLBACK_STRENGTH 时不覆盖。
+os.environ.setdefault("PMX_PULLBACK_STRENGTH", "0.15")
 
 import bpy
 

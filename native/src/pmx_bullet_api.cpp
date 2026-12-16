@@ -181,9 +181,11 @@ struct PmxWorld {
     bool use_frame_offset = true;
     bool use_locked_joint_pullback = true;
     bool use_resting_body_stabilization = false;
-    // 回拉补偿强度：0 = 关闭。实测 0.15 会让静止的头发一直自激(0.054 m/帧)、裙摆被钉住；
-// 0.40 静止降到 0.012，跟随幅度裙 0.070→0.280。PMX_PULLBACK_STRENGTH 可覆盖。
-    btScalar locked_pullback_strength = btScalar(0.40);
+    // 回拉补偿强度：0 = 关闭。1.0.16 曾在碰撞掩码整体反转的错误状态下把默认调到 0.40；
+    // 掩码/关节恢复 1.0.10 语义后实测 0.15 与 1.0.10 逐帧一致（静止抖动/摆动跟随），
+    // 0.40 会明显放大摆动。Python 层(__init__.py)也会在创建世界前 setdefault 本值。
+    // PMX_PULLBACK_STRENGTH 环境变量仍可覆盖。
+    btScalar locked_pullback_strength = btScalar(0.15);
     // 回拉时是否同时抹掉法向速度（抹太多会让摆动迅速衰减）。
     bool locked_pullback_damp = true;
     // 回拉只对"角度几乎刚性"的关节生效；大摆幅关节（头发）回拉会注入能量，导致静止自激。
