@@ -1248,7 +1248,7 @@ class TimelineController(TimerController):
                 return
             if frame < self.last_frame:
                 _diag_log("fc REWIND %d->%d" % (self.last_frame, frame))
-                self._rewind(frame)
+                self._rewind(frame, playing=is_animation_playing)
                 return
 
             self.world.configure_apply_options(_realtime_apply_options(self.settings))
@@ -1281,15 +1281,17 @@ class TimelineController(TimerController):
             self.settings.is_running = False
             self.stop()
 
-    def _rewind(self, frame):
-        """时间轴往回跳（循环播放、拖回开头）。
+    def _rewind(self, frame, playing=False):
+        """时间轴后退、循环回到开头或拖回前面帧。
 
-        原来这里直接 reset_to_current_pose()：把所有布骨瞬间拽回当前帧骨骼姿态，
-        实测 390 个布骨里 216 个瞬间跳变、最大 0.76 m，循环播放一次布料就"啪"弹一下。
-        现在只把 last_frame 对齐到目标帧，物理状态原样保留；
-        下一次 step 会按新帧的骨骼姿态重设运动学目标，布料顺着惯性继续，不跳变。
+        播放循环时动画姿态会发生大跨度反向跳变，不能保留末尾帧的刚体位置和速度；
+        否则 kinematic 锚点回到开头、动态刚体仍停在末尾，关节约束会瞬间注入巨大冲量，
+        表现为头发/裙子飞散或 NaN。任何后退都与 1.0.10 一致，重置到当前动画姿态。
         """
+        self.world.flush_depsgraph()
+        self.world.reset_to_current_pose()
         self.last_frame = frame
+        _diag_log("fc REWIND_RESET frame=%d playing=%s" % (frame, playing))
 
     def stop(self, restore_initial=False):
         if self.stopped:
