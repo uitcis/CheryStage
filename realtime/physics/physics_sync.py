@@ -67,15 +67,15 @@ def _diag_tick(msg):
 
 
 def _realtime_threads(settings):
-    """求解线程数：0 = 自动（一半核心，最多 8）。岛级并行，结果与单线程逐位一致。"""
-    value = int(getattr(settings, "realtime_threads", 0) or 0)
-    if value > 0:
-        return value
-    try:
-        cores = int(__import__("os").cpu_count() or 4)
-    except Exception:
-        cores = 4
-    return max(1, min(8, cores // 2))
+    """实时 Bullet 求解固定单线程。
+
+    本机 451 刚体/668 关节实测（180 帧，120Hz 子步）：
+      * 1 线程 native 平均约 5.2ms/step，结果稳定；
+      * 1.0.10 的 4 线程约 130ms/step；
+      * 当前重编 DLL 的 4 线程约 603ms/step，并触发 NaN 回读保护。
+    烘焙 mmdbake 是独立进程和独立调度路径，不受这里限制。
+    """
+    return 1
 
 
 _controller = None

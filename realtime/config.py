@@ -575,13 +575,12 @@ class PMXPhysicsSettings(bpy.types.PropertyGroup):
     realtime_threads: bpy.props.IntProperty(
         name="Physics Threads",
         description=(
-            "Threads used to solve the constraint islands inside Bullet. 0 = auto (half of the CPU cores, "
-            "max 8). The solver keeps Bullet's original island batching, so the result is bit-identical "
-            "to single threaded solving; 1 = original single threaded path"
+            "Realtime solving is locked to one thread. Multi-threaded Bullet island solving was slower "
+            "and could produce NaN transforms on large MMD models; baking uses its own mmdbake settings."
         ),
-        default=0,
-        min=0,
-        max=64,
+        default=1,
+        min=1,
+        max=1,
     )
 
     realtime_follow_root_motion: bpy.props.BoolProperty(
