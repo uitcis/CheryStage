@@ -1,3 +1,4 @@
+import math
 import os
 import time
 import traceback
@@ -1160,8 +1161,63 @@ class TimelineController(TimerController):
             return None
         if _is_animation_playing():
             # 播放时物理由 frame_change 驱动，tick 只维持定时心跳
+            _diag_tick("tl-tick playing (frame handler drives physics)")
             return max(0.001, _fixed_timestep(self.settings) * 0.5)
         return super().tick()
+
+    def _diag_watch_bones(self, scene):
+        """惰性缓存头发/裙骨骼，用于在日志里定位“播放后骨骼飞掉”的帧。"""
+        cache = getattr(self, "_diag_watch", None)
+        if cache is not None:
+            return cache
+        arm = None
+        for obj in scene.objects:
+            if obj.type == "ARMATURE":
+                arm = obj
+                break
+        names = []
+        if arm is not None:
+            for pb in arm.pose.bones:
+                n = pb.name
+                if ("发" in n or "髪" in n or "スカート" in n) and "物理" not in n:
+                    names.append(n)
+        cache = (arm, names, {})
+        self._diag_watch = cache
+        return cache
+
+    def _diag_pose_jump(self, scene):
+        """返回相对上一帧监控骨骼 head 的最大跳变(m)、非有限值数量、最糟骨名。"""
+        if not os.path.exists(_diag._FLAG):
+            return 0.0, 0, ""
+        try:
+            arm, names, prev = self._diag_watch_bones(scene)
+            if arm is None:
+                return 0.0, 0, ""
+            mx = 0.0
+            bad = 0
+            worst = ""
+            cur = {}
+            for n in names:
+                pb = arm.pose.bones.get(n)
+                if pb is None:
+                    continue
+                h = pb.head
+                if not all(math.isfinite(v) for v in (h.x, h.y, h.z)):
+                    bad += 1
+                    worst = n
+                    continue
+                hv = h.copy()
+                cur[n] = hv
+                old = prev.get(n)
+                if old is not None:
+                    d = (hv - old).length
+                    if d > mx:
+                        mx, worst = d, n
+            prev.clear()
+            prev.update(cur)
+            return mx, bad, worst
+        except Exception:
+            return -1.0, 0, "diag-scan-error"
 
     def frame_change(self, scene, depsgraph=None):
         if not self.running:
@@ -1177,7 +1233,9 @@ class TimelineController(TimerController):
                 self.world.flush_depsgraph()
                 self.world.reset_to_current_pose()
                 self.last_frame = int(scene.frame_current)
-                _diag_log("fc FLIP playing=%s reset" % is_animation_playing)
+                _jm, _nan, _w = self._diag_pose_jump(scene)
+                _diag_log("fc FLIP playing=%s reset jump=%.3f nan=%d worst=%s" % (
+                    is_animation_playing, _jm, _nan, _w))
                 return
 
             frame = int(scene.frame_current)
@@ -1192,13 +1250,24 @@ class TimelineController(TimerController):
             frame_delta = frame - self.last_frame
             if frame_delta > 1:
                 self.settings.status = f"{frame_delta} {bpy.app.translations.pgettext_iface('frame catch-up')}"
+            if not getattr(self, "_diag_cfg_logged", False):
+                self._diag_cfg_logged = True
+                try:
+                    _spf, _dt = _substeps_per_frame(scene, self.settings)
+                    _diag_log("cfg fps=%d/%g substeps=%d dt=%.5f fixed=%.5f threads=%s" % (
+                        _scene_fps(scene), float(scene.render.fps_base), _spf, _dt,
+                        _fixed_timestep(self.settings), _realtime_threads(self.settings)))
+                except Exception:
+                    pass
             try:
                 self._internal_frame_set = True
                 _advance_scene_frames(self.world, scene, self.settings, self.last_frame, frame)
             finally:
                 self._internal_frame_set = False
             _publish_performance(self.settings, self.world)
-            _diag_log("fc ADV %d->%d done" % (self.last_frame, frame))
+            _jm, _nan, _w = self._diag_pose_jump(scene)
+            _diag_log("fc ADV %d->%d done delta=%d jump=%.3f nan=%d worst=%s" % (
+                self.last_frame, frame, frame_delta, _jm, _nan, _w))
 
             self.last_frame = frame
         except Exception as exc:
